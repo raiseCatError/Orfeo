@@ -1,6 +1,7 @@
-import { useRef, useState, useLayoutEffect, type ReactNode } from 'react'
+import { useRef, useState, useEffect, useLayoutEffect, type ReactNode, type RefObject } from 'react'
 import { createPortal } from 'react-dom'
 import { useStore } from '../store'
+import { tooltipParagraphs } from '../utils/tooltipText'
 
 // ── Tooltip — dark background, amber border, amber title row + a muted
 // description row underneath. Built for the Console Mixer (knobs, icons,
@@ -17,6 +18,8 @@ export interface TooltipContent {
   // names whose case carries meaning (Ebm vs EBM, Bb vs BB)
   titleValue?: string
   description?: string
+  // Rich text in place of `description` (amber numbers, bold names…), same style
+  body?: ReactNode
 }
 
 type Placement = 'top' | 'bottom' | 'left' | 'right'
@@ -70,10 +73,32 @@ export function TooltipBox({ anchorRect, content, visible, placement = 'top', on
   muted?: boolean
 }) {
   const boxRef = useRef<HTMLDivElement>(null)
+  const textRef = useRef<HTMLDivElement>(null)
   const [pos, setPos] = useState<{ top: number; left: number } | null>(null)
 
   useLayoutEffect(() => {
     if (!visible || !anchorRect || !content || !boxRef.current) { setPos(null); return }
+    // the box as wide as its longest line: evenly broken lines (below) leave
+    // empty room on the right otherwise
+    const el = boxRef.current
+    el.style.width = ''
+    const text = textRef.current
+    if (text) {
+      // the words themselves, not their boxes (those are as wide as they may be)
+      const range = document.createRange()
+      const ends: number[] = []
+      const walk = document.createTreeWalker(text, NodeFilter.SHOW_TEXT)
+      while (walk.nextNode()) {
+        range.selectNodeContents(walk.currentNode)
+        for (const r of range.getClientRects()) ends.push(r.right)
+      }
+      const zoom = el.getBoundingClientRect().width / el.offsetWidth || 1
+      const right = Math.max(...ends) - text.getBoundingClientRect().left
+      const title = el.firstElementChild as HTMLElement
+      const need = Math.ceil(Math.max(right / zoom, title === text ? 0 : title.scrollWidth)) + 1
+      const chrome = el.offsetWidth - text.offsetWidth
+      if (ends.length && need + chrome < el.offsetWidth) el.style.width = `${need + chrome}px`
+    }
     const w = boxRef.current.offsetWidth
     const h = boxRef.current.offsetHeight
     let { top, left } = naiveRect(anchorRect, placement, w, h)
@@ -97,7 +122,7 @@ export function TooltipBox({ anchorRect, content, visible, placement = 'top', on
     }
     top = Math.max(MARGIN, Math.min(top, window.innerHeight - h - MARGIN))
     setPos({ top, left })
-  }, [visible, anchorRect, content?.title, content?.description, placement, oneLine])
+  }, [visible, anchorRect, content?.title, content?.description, content?.body, placement, oneLine])
 
   const tooltipsOn = useStore(s => s.tooltipsEnabled)
   if (!visible || !anchorRect || !content || (!tooltipsOn && !readout)) return null
@@ -115,7 +140,7 @@ export function TooltipBox({ anchorRect, content, visible, placement = 'top', on
         borderRadius: 6, padding: '6px 10px',
         // Hard caps — a tooltip must never balloon into a panel, whatever it's
         // handed (e.g. a raw multi-line error). Long words wrap, overflow clips.
-        maxWidth: 260, maxHeight: 160, overflow: 'hidden',
+        maxWidth: 260, maxHeight: content?.body ? 360 : 160, overflow: 'hidden',
         overflowWrap: 'anywhere',
         display: 'flex', flexDirection: 'column', gap: 3,
         pointerEvents: 'none', zIndex: 99999,
@@ -124,7 +149,7 @@ export function TooltipBox({ anchorRect, content, visible, placement = 'top', on
       className="orfeo-modal-glow"
     >
       {oneLine ? (
-        <div style={{ fontSize: 10, fontFamily: 'var(--font-ui)', fontWeight: 400, lineHeight: 1.4, color: muted ? 'var(--text-muted)' : 'var(--text-default)', whiteSpace: 'pre-line' }}>
+        <div ref={textRef} style={{ fontSize: 10, textWrap: 'balance', fontFamily: 'var(--font-ui)', fontWeight: 400, lineHeight: 1.4, color: muted ? 'var(--text-muted)' : 'var(--text-default)', whiteSpace: 'pre-line' }}>
           {content.title}
           {content.description && <>{' '}{content.description}</>}
         </div>
@@ -132,18 +157,18 @@ export function TooltipBox({ anchorRect, content, visible, placement = 'top', on
         <>
           <div style={{
             fontSize: 9, fontFamily: 'var(--font-ui)', fontWeight: 700,
-            textTransform: 'uppercase', letterSpacing: '0.08em',
+            textTransform: 'uppercase', letterSpacing: '0.08em', alignSelf: 'flex-start',
             color: 'var(--text-amber)', whiteSpace: 'nowrap',
           }}>
             {content.title}
             {content.titleValue && <span style={{ textTransform: 'none', letterSpacing: '0.02em' }}>{content.titleValue}</span>}
           </div>
-          {content.description && (
-            <div style={{
+          {(content.body ?? content.description) && (
+            <div ref={textRef} style={{
               fontSize: 10, fontFamily: 'var(--font-ui)', lineHeight: 1.4,
-              color: 'var(--text-muted)', whiteSpace: 'pre-line',
+              color: 'var(--text-muted)', whiteSpace: 'pre-line', textWrap: 'balance',
             }}>
-              {content.description}
+              {content.body ?? tooltipParagraphs(content.description!).map((p, i) => <div key={i}>{p}</div>)}
             </div>
           )}
         </>
@@ -153,16 +178,46 @@ export function TooltipBox({ anchorRect, content, visible, placement = 'top', on
   )
 }
 
+// ── A shown tooltip that has lost its anchor ────────────────────────────────
+// Hover is tracked with mouseenter/leave, and two things never send a leave:
+// a drag (dragging a Mixer strip to reorder it) and the anchor being hidden
+// under the pointer (the Mixer closes with display:none and stays mounted).
+// The tooltip then stayed up, even over the main window. While one is shown:
+// any drag hides it, the pointer moving off the anchor hides it, and an
+// anchor that's gone or has no size any more hides it.
+export function useHoverGuard(ref: RefObject<HTMLElement | null>, hover: boolean, setHover: (v: boolean) => void) {
+  useEffect(() => {
+    if (!hover) return
+    const off = () => setHover(false)
+    const moved = (e: PointerEvent) => { if (!ref.current?.contains(e.target as Node)) off() }
+    const check = () => {
+      const el = ref.current
+      if (!el || !el.isConnected) return off()
+      const r = el.getBoundingClientRect()
+      if (r.width === 0 && r.height === 0) off()
+    }
+    document.addEventListener('dragstart', off, true)
+    document.addEventListener('pointermove', moved, true)
+    const id = setInterval(check, 250)
+    return () => {
+      document.removeEventListener('dragstart', off, true)
+      document.removeEventListener('pointermove', moved, true)
+      clearInterval(id)
+    }
+  }, [hover, ref, setHover])
+}
+
 // ── Tooltip — convenience wrapper for the common static case (most knobs
 // and icons): wraps children, shows TooltipBox on hover. For dynamic
 // content (changes per mouse position, or live during a drag), use
 // TooltipBox directly instead — see the Compressor/Volume knobs. ─────────
-export default function Tooltip({ title, titleValue, description, placement = 'top', oneLine, muted, wrapperStyle, disabled, children }: {
+export default function Tooltip({ title, titleValue, description, body, placement = 'top', oneLine, muted, wrapperStyle, disabled, children }: {
   title: string
   titleValue?: string
   // true = never show (e.g. while the anchor's own menu/popup is open)
   disabled?: boolean
   description?: string
+  body?: ReactNode   // rich text in place of description, see TooltipContent
   placement?: Placement
   // See TooltipBox — plain single-tip styling instead of the amber-heading
   // two-part layout. In this mode `title` IS the tip text (kept as the same
@@ -206,9 +261,12 @@ export default function Tooltip({ title, titleValue, description, placement = 't
 }) {
   const ref = useRef<HTMLDivElement>(null)
   const [hover, setHover] = useState(false)
+  useHoverGuard(ref, hover, setHover)
+  useNameFromTitle(ref, title)
   return (
     <div
       ref={ref}
+      data-tip-root=""
       onMouseEnter={() => setHover(true)}
       onMouseLeave={() => setHover(false)}
       style={{ display: 'inline-flex', ...wrapperStyle }}
@@ -216,7 +274,7 @@ export default function Tooltip({ title, titleValue, description, placement = 't
       {children}
       <TooltipBox
         anchorRect={hover && !disabled ? ref.current?.getBoundingClientRect() ?? null : null}
-        content={{ title, titleValue, description }}
+        content={{ title, titleValue, description, body }}
         visible={hover && !disabled}
         placement={placement}
         oneLine={oneLine}
@@ -224,6 +282,24 @@ export default function Tooltip({ title, titleValue, description, placement = 't
       />
     </div>
   )
+}
+
+// An icon-only button inside a Tooltip takes the tooltip's title as its name,
+// so a screen reader says "Go to start" instead of "button" (5. 12. review:
+// 24 buttons had no name). Only buttons with no words and no name of their
+// own, and only this tooltip's (not one inside a nested tooltip).
+function useNameFromTitle(ref: RefObject<HTMLElement | null>, title: string) {
+  useEffect(() => {
+    const root = ref.current
+    if (!root || !title) return
+    root.querySelectorAll<HTMLElement>('button, [role=button]').forEach(el => {
+      if (el.parentElement?.closest('[data-tip-root]') !== root) return
+      const ours = el.hasAttribute('data-tip-name')
+      if (!ours && (el.hasAttribute('aria-label') || el.textContent?.trim())) return
+      el.setAttribute('aria-label', title)
+      el.setAttribute('data-tip-name', '')
+    })
+  }, [ref, title])
 }
 
 // ── useTooltip — same behavior as <Tooltip>, but with no wrapper element at
@@ -239,6 +315,7 @@ export function useTooltip<T extends HTMLElement = HTMLElement>(
 ) {
   const ref = useRef<T>(null)
   const [hover, setHover] = useState(false)
+  useHoverGuard(ref, hover, setHover)
   return {
     ref,
     onMouseEnter: () => setHover(true),

@@ -18,12 +18,13 @@ export default function QuickSettings() {
     <>
       {GROUPS.filter(g => QUICK_LAYOUT[g.id].length > 0).map(g => {
         const Icon = GROUP_ICONS[g.id]
+        const name = g.id === 'practice' ? t`Practice mode & tools` : g.name
         return (
-          <CollapsibleSection key={g.id} icon={<Icon size={11} />} label={g.name}
+          <CollapsibleSection key={g.id} icon={<Icon size={11} />} label={name}
             collapsed={collapsed[g.id]} onToggle={() => setCollapsed(g.id, !collapsed[g.id])}
             action={
               <Tooltip title={t`Open in Settings`} oneLine placement="left">
-                <button onClick={() => useStore.getState().openSettingsWindow(g.id)} aria-label={t`Open ${g.name} in Settings`}
+                <button onClick={() => useStore.getState().openSettingsWindow(g.id)} aria-label={t`Open ${name} in Settings`}
                   style={{ background: 'none', border: 'none', cursor: 'pointer', padding: 2, display: 'flex', color: 'var(--text-muted)' }}
                   onMouseEnter={e => e.currentTarget.style.color = 'var(--text-amber)'}
                   onMouseLeave={e => e.currentTarget.style.color = 'var(--text-muted)'}>
@@ -42,7 +43,7 @@ export default function QuickSettings() {
       })}
       {/* ── About — unchanged from the old drawer bottom ── */}
       <div style={{ padding: '14px 14px 10px', display: 'flex', alignItems: 'center', gap: 6 }}>
-        <Tooltip title="Open Orfeo on GitHub" oneLine>
+        <Tooltip title={t`Open Orfeo on GitHub`} oneLine>
           <button onClick={() => window.electronAPI.openExternal('https://github.com/Squarebow/Orfeo')}
             style={{ display: 'flex', alignItems: 'center', gap: 6, background: 'none', border: 'none', cursor: 'pointer', padding: 0 }}>
             <OrfeoMark height={16} />

@@ -10,19 +10,21 @@ import { useStore } from '../store'
 import { useMidiSettings, latencyOffsetSec } from '../store/midiSettings'
 import { NES } from '../utils/noteEditorState'
 import { pushHitEffect, amberHex } from '../utils/hitEffectQueue'
-import { isHomogeneousHandTrack, resolveHandAwareColor } from '../utils/handColors'
+import { isHomogeneousHandTrack } from '../utils/handColors'
+import { liveHandColor } from './liveHandColor'
 import { startNative, stopNative, nativeCall, isNativeRunning, useNativeAudio, onNativeRestart } from './nativeClient'
 import { programTimeline } from './programTimeline'
 import { volumeRatio } from './songVolume'
 import type { ControlEvent, ParsedTrack } from '../types'
 import { isShown } from '../utils/trackShown'
+import { clickBeats } from '../utils/clickBeats'
 
-// Brings Native to the Samples engine's loudness at the same master volume.
+// Brings Native to the Studio engine's loudness at the same master volume.
 // Measured from the speakers at a low master volume, where neither engine's
 // limiter acts (compressor off): matched there, both reach their limiters at
 // the same point, so loud passages keep the same punch. (Matching loudness at
 // a high volume instead hides a hotter engine behind its own limiter.)
-export const NATIVE_BOOST = 1.37
+export const NATIVE_BOOST = 1.69
 
 type Tracks = ReturnType<typeof useStore.getState>['tracks']
 const activeMidiData = (): any => (NES.dirty && NES.editMidi) ? NES.editMidi : useStore.getState().midi
@@ -60,7 +62,7 @@ export const nativeSetMasterPan = (_v: number) => { /* master pan: not in the na
 // can be switched off (MIDI Keyboard › Sound & Latency: autoLowLatency). ──
 let _keyboards = new Set<string>()
 useMidiSettings.subscribe((m) => {
-  const now = new Set(m.devices.filter(d => d.connected).map(d => d.key))
+  const now = new Set(m.devices.filter(d => d.connected && !d.virtual).map(d => d.key))
   const fresh = [...now].some(k => !_keyboards.has(k))
   const allGone = _keyboards.size > 0 && now.size === 0
   _keyboards = now
@@ -172,7 +174,7 @@ function sendTrackState(tracks: Tracks) {
 // accented on bar starts — the engine clicks them itself, sample-exact
 function sendSongClicks() {
   const m = activeMidiData() as any
-  const beats: number[] = m?._beatTimes ?? []
+  const beats = clickBeats(m)
   const bars = new Set<number>(m?._barTimes ?? [])
   nativeCall('setSongClicks', new Float64Array(beats), Uint8Array.from(beats, b => (bars.has(b) ? 1 : 0)))
 }
@@ -206,7 +208,7 @@ const REFILL_MS = 400
 const _timers: ReturnType<typeof setTimeout>[] = []
 const _keyTimers = new Map<number, ReturnType<typeof setTimeout>>()
 let _refill: ReturnType<typeof setInterval> | null = null
-let _vis: { startPerf: number; startSec: number; ratio: number; transpose: number; cursors: Map<number, number>; tracks: Tracks; midi: any; hasSolo: boolean; scope: string; showHands: boolean; performance: boolean; homog: Map<number, boolean> } | null = null
+let _vis: { startPerf: number; startSec: number; ratio: number; transpose: number; cursors: Map<number, number>; tracks: Tracks; midi: any; hasSolo: boolean; scope: string; homog: Map<number, boolean> } | null = null
 
 export function nativeLightKey(midiNum: number, color: string, durMs: number) {
   const prev = _keyTimers.get(midiNum)
@@ -241,7 +243,7 @@ function startVisuals(startSec: number) {
   _vis = {
     startPerf: performance.now(), startSec, ratio: s.bpm / s.originalBpm || 1, transpose: s.detectedKey?.transpose ?? 0,
     cursors: new Map(), tracks: s.tracks, midi, hasSolo: s.tracks.some(t => t.solo), scope: s.hitEffectScope,
-    showHands: s.showHandLabels || (s.noteEditorActive && NES.reassignHandsMode), performance: s.handLabelMode === 'performance', homog: new Map(),
+    homog: new Map(),
   }
   for (const t of midi.tracks) {
     let i = t.notes.findIndex((n: any) => n.time >= startSec)
@@ -268,8 +270,8 @@ function refillVisuals() {
       const delay = Math.max(0, (n.time - now()) / v.ratio * 1000) + latencyMs
       const dur = Math.max(n.duration / v.ratio * 1000, 40)
       const key = n.midi + v.transpose
-      const color = resolveHandAwareColor(n, base, { homogeneousTrack: v.homog.get(t.index) ?? false, showHandLabels: v.showHands, performanceMode: v.performance })
       _timers.push(setTimeout(() => {
+        const color = liveHandColor(n, base, v.homog.get(t.index) ?? false)
         if (ts.showOnKeyboard) nativeLightKey(key, color, Math.min(dur + 30, 2500))
         else if (v.scope === 'all') pushHitEffect(key, color)
       }, delay))

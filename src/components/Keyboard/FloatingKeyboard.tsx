@@ -9,28 +9,61 @@ import { useStore } from '../../store'
 import Keyboard from './Keyboard'
 import KeyboardControls from './KeyboardControls'
 import OrfeoMark from '../OrfeoMark'
+import { DragGrip, ResizeGrip } from '../DragGrip'
 import Tooltip from '../Tooltip'
 import { getPianoRollCenterX, getPlaybarY } from '../../utils/modalAnchors'
 import { modalCloseButtonStyle, modalCloseButtonHoverColor, modalCloseButtonIdleColor } from '../../utils/modalCloseButtonStyle'
 import { useClampPositionOnZoom } from '../../hooks/useClampPositionOnZoom'
+import { SMALL_KEYBOARD_GAP } from './SmallKeyboardSpace'
+import { t } from '../../utils/i18n'
+import { isPortableSize, portableFloatWidth, FLOAT_MAX_W } from '../../utils/keyLayout'
 
 const DEFAULT_W = 860
 const MIN_W = 650
-const MAX_W = 1200
+const MAX_W = FLOAT_MAX_W
 const HANDLE_PX = 8
+
+// Where a small (25 / 37 / 49-key) keyboard was left, for this session: it
+// reopens there after a switch to 61 / 73 / 88 and back (user, 2. 12. 2026)
+let smallPos: { x: number; y: number } | null = null
 
 export default function FloatingKeyboard() {
   const setKeyboardMode = useStore((s) => s.setKeyboardMode)
+  // 25 / 37 / 49 keys: always floating, a fixed width that gives keys of a
+  // normal size (utils/keyLayout.ts), no resizing, no Dock or Close
+  const keyboardSize = useStore((s) => s.keyboardSize)
+  const fixedW = isPortableSize(keyboardSize) ? portableFloatWidth(keyboardSize) : null
 
   // ── Default position: horizontally centered on the piano roll, bottom
   // edge aligned to the (fixed-ratio) playbar line — set once at open time,
   // never recalculated on side-panel toggle. y is finalized once height is
   // known (below); x can be computed immediately from the known default width. ──
-  const [pos, setPos] = useState({ x: Math.round(getPianoRollCenterX() - DEFAULT_W / 2), y: -1 })
+  const [pos, setPos] = useState(() => (fixedW && smallPos) ? { ...smallPos } : ({ x: Math.round(getPianoRollCenterX() - (fixedW ?? DEFAULT_W) / 2), y: -1 }))
   const [w, setW]     = useState(DEFAULT_W)
+  const width         = fixedW ?? w
+  // a new size keeps the window's centre where it was
+  const prevWidth     = useRef(width)
+  useEffect(() => {
+    const d = prevWidth.current - width
+    prevWidth.current = width
+    if (d) setPos(p => ({ ...p, x: Math.round(Math.max(0, Math.min(window.innerWidth - width, p.x + d / 2))) }))
+  }, [width])
   const panelRef      = useRef<HTMLDivElement>(null)
   const initialised   = useRef(false)
   useClampPositionOnZoom(pos, setPos, panelRef)
+
+  // a small keyboard: tell the piano roll how tall it is (it leaves room under
+  // its Playbar, SmallKeyboardSpace.tsx), and remember where it is
+  const setFloatKeyboardH = useStore((s) => s.setFloatKeyboardH)
+  useEffect(() => {
+    const el = panelRef.current
+    if (!fixedW || !el) { setFloatKeyboardH(null); return }
+    const ro = new ResizeObserver(() => setFloatKeyboardH(el.offsetHeight))
+    ro.observe(el)
+    setFloatKeyboardH(el.offsetHeight)
+    return () => { ro.disconnect(); setFloatKeyboardH(null) }
+  }, [fixedW !== null, setFloatKeyboardH])
+  useEffect(() => { if (fixedW && pos.y >= 0) smallPos = pos }, [pos, fixedW])
 
   const dragState = useRef<{
     type: 'move' | 'resize-e' | 'resize-w'
@@ -41,12 +74,16 @@ export default function FloatingKeyboard() {
     startPosY: number
   } | null>(null)
 
-  // Set initial Y on first render so panel's bottom edge sits on the playbar line
+  // Set initial Y on first render so panel's bottom edge sits on the playbar
+  // line; a small keyboard sits below it instead, at the bottom of the window
+  // (the roll makes room: SmallKeyboardSpace.tsx), or where it was left
   useEffect(() => {
     if (initialised.current) return
     initialised.current = true
     const h = panelRef.current?.offsetHeight ?? 220
-    setPos(p => ({ ...p, y: Math.max(44, getPlaybarY() - h) }))
+    if (fixedW && pos.y >= 0) return
+    if (fixedW) setPos(p => ({ ...p, y: Math.round(Math.max(44, Math.min(getPlaybarY() + SMALL_KEYBOARD_GAP, window.innerHeight - h - SMALL_KEYBOARD_GAP))) }))
+    else setPos(p => ({ ...p, y: Math.max(44, getPlaybarY() - h) }))
   }, [])
 
   const onMouseMove = useCallback((e: MouseEvent) => {
@@ -107,13 +144,13 @@ export default function FloatingKeyboard() {
     <div
       ref={panelRef}
       role="region"
-      aria-label="Floating virtual keyboard"
+      aria-label={t`Floating virtual keyboard`}
       className="orfeo-modal-glow app-no-drag"
       style={{
         position: 'fixed',
         left: pos.x,
         top: pos.y,
-        width: w,
+        width,
         // NO fixed height — shrinks to content
         zIndex: 200,
         background: 'var(--bg-modal-header)',
@@ -126,10 +163,10 @@ export default function FloatingKeyboard() {
         '--_modal-shadow': 'var(--elevation-floating-light)',
       } as CSSProperties}
     >
-      {/* Left resize handle */}
-      <div onMouseDown={startResizeW} style={{ position: 'absolute', left: 0, top: 0, bottom: 0, width: HANDLE_PX, cursor: 'ew-resize', zIndex: 10 }} />
-      {/* Right resize handle */}
-      <div onMouseDown={startResizeE} style={{ position: 'absolute', right: 0, top: 0, bottom: 0, width: HANDLE_PX, cursor: 'ew-resize', zIndex: 10 }} />
+      {/* Resize handles (not on 25 / 37 / 49 keys) */}
+      {!fixedW && <div onMouseDown={startResizeW} style={{ position: 'absolute', left: 0, top: 0, bottom: 0, width: HANDLE_PX, cursor: 'ew-resize', zIndex: 10 }} />}
+      {!fixedW && <div onMouseDown={startResizeE} style={{ position: 'absolute', right: 0, top: 0, bottom: 0, width: HANDLE_PX, cursor: 'ew-resize', zIndex: 10 }} />}
+      {!fixedW && <ResizeGrip style={{ zIndex: 11 }} />}
 
       {/* Title bar */}
       <div
@@ -147,13 +184,14 @@ export default function FloatingKeyboard() {
         }}
       >
         <div style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
+          <DragGrip />
           <OrfeoMark height={22} />
           <span style={{ fontFamily: 'var(--font-ui)', fontSize: 9, fontWeight: 700, color: 'var(--text-amber)', letterSpacing: '0.14em', textTransform: 'uppercase' }}>
-            Keyboard
+            {t`Keyboard`}
           </span>
         </div>
-        <div style={{ display: 'flex', gap: 'var(--space-1)' }} data-no-drag="true">
-          <Tooltip title="Dock keyboard" description="Reattaches the keyboard to the bottom of the window.">
+        {!fixedW && <div style={{ display: 'flex', gap: 'var(--space-1)' }} data-no-drag="true">
+          <Tooltip title={t`Dock keyboard`} description={t`Reattaches the keyboard to the bottom of the window.`}>
           <button
             onClick={() => setKeyboardMode('docked')}
             data-no-drag="true"
@@ -164,7 +202,7 @@ export default function FloatingKeyboard() {
             <Pin size={10} strokeWidth={1.8} />
           </button>
           </Tooltip>
-          <Tooltip title="Close" description="Docks the keyboard back to the bottom of the window.">
+          <Tooltip title={t`Close`} description={t`Docks the keyboard back to the bottom of the window.`}>
           <button
             onClick={() => setKeyboardMode('docked')}
             data-no-drag="true"
@@ -175,7 +213,7 @@ export default function FloatingKeyboard() {
             <X size={14} strokeWidth={1.8} />
           </button>
           </Tooltip>
-        </div>
+        </div>}
       </div>
 
       {/* Content — height determined by children, no flex-grow */}

@@ -18,6 +18,7 @@ combinations, modifiers, and gestures that are not obvious from the UI.
 - [Global / Transport](#global--transport)
 - [Piano Roll — playback view](#piano-roll--playback-view)
 - [Note Editor — edit mode](#note-editor--edit-mode)
+- [Practice mode](#practice-mode)
 - [Virtual Keyboard](#virtual-keyboard)
 - [Mixer — Console Mixer and Track Panel](#mixer--console-mixer-and-track-panel)
 - [Track Panel](#track-panel)
@@ -33,13 +34,15 @@ combinations, modifiers, and gestures that are not obvious from the UI.
 |---|---|
 | `Space` | Play / Pause (ignored while the Chord or Scale Explorer is open). During a count-in it stops the count-in. While tapping in a Tap Tempo session it's a tap instead; once the result is showing it plays/pauses as usual so you can listen back |
 | `Escape` | Stop playback. During a count-in it cancels the count-in; during a Tap Tempo session it cancels the session instead. If Presentation Mode, the Chord Explorer, the Scale Explorer, or the Locked-Chord modal is open, that closes first instead — without stopping playback |
-| `→` / `←` | Step to the next / previous played moment: a single note or a whole chord sounds, lights up and the playhead moves there. Notes that start within 30 ms count as one step; muted or hidden tracks and drums are skipped. Pressed while playing, it pauses on the next one; `Space` plays on from there. Ignored while a fader or knob has focus |
+| `→` / `←` | Step to the next / previous played moment: a single note or a whole chord sounds, lights up and the playhead moves there. Notes that start within 30 ms count as one step; tracks not shown on the piano roll (hidden, muted, or not the soloed one) and drums are skipped. Pressed while playing, it pauses on the next one; `Space` plays on from there. Ignored while a fader or knob has focus |
 | `Shift+→` / `Shift+←` | Step to the first note of the next / previous bar |
 | Click the amber ← / → in the keyboard bar | Same as `←` / `→` (Shift+click: a bar). Step Through can be switched off in Settings → Practice, which hides the arrows and frees the arrow keys |
 | `F11` | Toggle Presentation Mode |
+| `F12` / `Ctrl+Shift+I` | Open or close the developer tools — the console there is what bug reports ask for |
 | `Ctrl+O` | Open a MIDI file |
 | `Ctrl+Shift+M` | Toggle the Console Mixer |
 | Long-press the BPM `▲` / `▼` | Repeatedly nudge tempo by ±1 while held |
+| Double-click the BPM number | Type a tempo: `Enter` sets it, `Esc` cancels |
 | Click the **TAP** pad | Start a Tap Tempo session; click again to finish and see the result |
 | Right-click the **TAP** pad | List this song's kept tapped tempos — click one to adjust it, ✕ to remove it, or reset to the file's own tempo |
 | Right-click the metronome | Metronome volume, and Count-in on/off with 1–4 bars |
@@ -82,6 +85,7 @@ Available on the Piano Roll once Note Editor edit mode is active.
 | Lasso tool — `Shift` + drag | Add to the selection |
 | Pen tool — `Alt` + click empty space | Add a note |
 | Pen tool — click an existing note | Mark the note for deletion |
+| Right-click → **Join notes** (2+ notes selected) | Make notes on the same key that follow straight on (no more than a 32nd note of silence between them) one long note |
 
 ### Velocity lane
 
@@ -98,8 +102,32 @@ Available on the Piano Roll once Note Editor edit mode is active.
 | `Ctrl+Z` | Undo |
 | `Ctrl+Y` or `Ctrl+Shift+Z` | Redo |
 | `Delete` / `Backspace` | Delete selected note(s) |
+| `1`–`5` | Set the finger number on the selected note(s): 1 is the thumb, 5 the little finger, in both hands. Note names (**ab**) turn off, since only one of the two shows at a time |
+| `0` | Clear the finger number on the selected note(s) |
 | `Escape` | Close the note-edit context menu |
-| Right-click a note | Context menu: Assign to Left / Right Hand, Flatten Velocity, Deselect, Undo, Redo, Delete |
+| Right-click a note | Context menu: Assign to Left / Right Hand, Finger 1–5, Keep suggested fingering, Join Notes, Flatten Velocity, Deselect, Undo, Redo, Delete |
+
+---
+
+## Practice mode
+
+The transport keys above (`Space`, `Escape`, `←` / `→`, `Alt` + `↓` / `↑`) work in practice mode too.
+
+| Shortcut | Action |
+|---|---|
+| Double-click the tempo | Type a tempo |
+| Right-click the tempo | Show it in BPM or as a percentage of the song |
+| Right-click the chord in the bar above the keyboard | Show that chord on the keyboard |
+| `Alt` + drag on the piano roll | Draw a loop |
+| Right-click the metronome | Its volume and count-in |
+
+### Session › Review
+
+| Shortcut | Action |
+|---|---|
+| `←` / `→` | The previous / next passage |
+| `Space` | Play the passage again, or stop it |
+| `Escape` | Close the review |
 
 ---
 
@@ -140,7 +168,10 @@ Available on the Piano Roll once Note Editor edit mode is active.
 | `Ctrl` / `Cmd` + click | Toggle a row in a multi-selection |
 | `Shift` + click | Select a range from the last-clicked row |
 | Drag file(s) | Move them into a folder |
-| Right-click | Context menu — rename, delete, move, show in folder, and more |
+| Right-click | Context menu — rename, delete, move, show in folder, tags, add to queue, and more |
+| Click a tag in the tags row | Show only songs with that tag; several tags show songs that have all of them |
+| `Alt` + `↓` / `Alt` + `↑` (`Option` on a Mac) | Next / previous song in the practice queue (Settings → MIDI Files & Library → Practice queue). Ignored while a fader or knob has focus |
+| Drag songs onto Practice queue in the top bar | Add them to the practice queue; drag inside its list to reorder |
 
 ---
 
@@ -166,4 +197,4 @@ Available on the Piano Roll once Note Editor edit mode is active.
 
 - [ARCHITECTURE.md](ARCHITECTURE.md) — how the app is structured
 - [CONTRIBUTING.md](CONTRIBUTING.md) — building from source
-- [INSTALLATION.md](INSTALLATION.md) — installer vs. portable
+- [INSTALLATION.md](INSTALLATION.md) — downloads for each system, where data lives

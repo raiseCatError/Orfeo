@@ -4,19 +4,25 @@
 // back one. No tempo, no loop: the player's own pace. Shift + arrow jumps a
 // bar. Built for learning fast solos and transcribing, including MIDI made
 // from audio, whose "chords" start a few ms apart: notes starting within
-// GROUP_SEC of the first note of a step count as that one step.
+// CHORD_GRACE_SEC of the first note of a step count as that one step.
 
+import { handColouredTracks } from './handColouredTracks'
 import { useStore } from '../store'
 import { NES } from './noteEditorState'
 import { amberHex } from './hitEffectQueue'
 import { isShown } from './trackShown'
+import { CHORD_GRACE_SEC } from './midiParser'
+import { isHomogeneousHandTrack } from './handColors'
+import { liveHandColor } from '../audio/liveHandColor'
+import type { Hand } from '../types'
 
-const GROUP_SEC = 0.03
 const EPS = 1e-4
 const MIN_MS = 120
 const MAX_MS = 2500
 
-interface StepNote { midi: number; velocity: number; duration: number; channel: number; color: string }
+// color: the track's own; with `hand`, the key lights in the hand's colour where
+// the roll shows it (liveHandColor, the same rule as playback and the roll)
+interface StepNote { midi: number; velocity: number; duration: number; channel: number; color: string; hand?: Hand; handTrack?: boolean }
 interface Step { time: number; notes: StepNote[] }
 
 function activeMidi(): any {
@@ -30,7 +36,7 @@ function activeMidi(): any {
 // hi-hat into a step. ─────────────────────────────────────────────────────
 let _cache: { midi: unknown; sig: string; steps: Step[] } | null = null
 
-function audibleSignature(): string {
+function shownSignature(): string {
   return useStore.getState().tracks.map(t => (t.muted ? 'm' : t.solo ? 's' : '.') + (t.visible ? 'v' : 'h')).join('')
 }
 
@@ -41,15 +47,17 @@ export function buildSteps(midi: any, tracks: ReturnType<typeof useStore.getStat
     if (track.isDrum) continue
     const ts = tracks.find(t => t.index === track.index)
     if (!ts || !isShown(ts, hasSolo)) continue
+    // hand colours: a one-hand track, or the piano you'd play (handColouredTracks.ts)
+    const handTrack = isHomogeneousHandTrack(track.notes) || handColouredTracks(midi, tracks).has(track.index)
     for (const n of track.notes) {
-      all.push({ time: n.time, midi: n.midi, velocity: n.velocity, duration: n.duration, channel: track.channel, color: ts.color ?? amberHex() })
+      all.push({ time: n.time, midi: n.midi, velocity: n.velocity, duration: n.duration, channel: track.channel, color: ts.color ?? amberHex(), hand: n.hand, handTrack })
     }
   }
   all.sort((a, b) => a.time - b.time)
   const steps: Step[] = []
   for (const n of all) {
     const last = steps[steps.length - 1]
-    if (last && n.time - last.time <= GROUP_SEC) last.notes.push(n)
+    if (last && n.time - last.time <= CHORD_GRACE_SEC) last.notes.push(n)
     else steps.push({ time: n.time, notes: [n] })
   }
   return steps
@@ -57,7 +65,7 @@ export function buildSteps(midi: any, tracks: ReturnType<typeof useStore.getStat
 
 function steps(): Step[] {
   const midi = activeMidi()
-  const sig = audibleSignature()
+  const sig = shownSignature()
   if (!_cache || _cache.midi !== midi || _cache.sig !== sig) {
     _cache = { midi, sig, steps: buildSteps(midi, useStore.getState().tracks) }
   }
@@ -121,7 +129,7 @@ export function stepEvents(dir: 1 | -1, byBar = false): boolean {
   const play = (window as any).__orfeoPlayNote as ((m: number, v: number, d: number, ch?: number, visual?: boolean, color?: string) => void) | undefined
   for (const n of step.notes) {
     const durMs = Math.max(MIN_MS, Math.min(MAX_MS, (n.duration / ratio) * 1000))
-    play?.(n.midi + transpose, n.velocity, durMs, n.channel, true, n.color)
+    play?.(n.midi + transpose, n.velocity, durMs, n.channel, true, liveHandColor(n, n.color, !!n.handTrack))
   }
   return true
 }

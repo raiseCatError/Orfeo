@@ -1,19 +1,40 @@
+import { freshLaunch, dataHome } from './freshLaunch'
 import { app, BrowserWindow, ipcMain, dialog, shell, Menu, utilityProcess, MessageChannelMain, type UtilityProcess } from 'electron'
 import { autoUpdater } from 'electron-updater'
-import { join, basename, dirname, extname } from 'path'
-import { execFile } from 'child_process'
+import { join, basename, dirname, extname, resolve } from 'path'
+import { execFile, spawn } from 'child_process'
+import { tmpdir } from 'os'
+import { createHash } from 'crypto'
 import { readFileSync, writeFileSync, existsSync, readdirSync, createWriteStream, statSync } from 'fs'
-import { mkdir, access, copyFile, readdir, rename, rmdir, writeFile } from 'fs/promises'
+import { readPrefsFile, writePrefsFile } from './prefsFile'
+import { mkdir, access, copyFile, readdir, rename, rmdir, writeFile, readFile, stat, rm, cp } from 'fs/promises'
+import { resetSettings, resetLibrary, libraryParts, PART_FILES } from '../src/utils/resetPrefs'
 import { Midi } from '@tonejs/midi'
 import { Chord, Note } from 'tonal'
 import PDFDocument from 'pdfkit'
-import { assignHands } from '../src/utils/handAssignment'
-import { buildHandExportHint, withHandSuffix, nameHandFromSuffix, parseHandMapMeta, RESTORED_CONFIDENCE } from '../src/utils/handMetadata'
+import { assignHands, assignHandsByTrack, findStavePairs } from '../src/utils/handAssignment'
+import { dropUnisons } from '../src/utils/mergeNotes'
+import { joinChopped } from '../src/utils/choppedNotes'
+import { setHandModelOn } from '../src/utils/handModelReader'
+import { addReadings, allReadings, forgetReadings, type StoredReadings } from '../src/utils/handReadCache'
+import { buildHandExportHint, withHandSuffix, nameHandFromSuffix, parseHandMapMeta, handsToRestore, RESTORED_CONFIDENCE, setHandsUnchecked } from '../src/utils/handMetadata'
 import { getGMGroup } from '../src/utils/gmInstruments'
-import { exportsDir, nextFreeName } from './exportName'
+import { exportsDir, nextFreeName, safeExportBaseName } from './exportName'
+import { scanMidiFolder, listFolderNames } from './libraryScan'
+import { arrangedIn, originalCandidates, originalPlaces } from '../src/practice/arrangedMark'
+import { midiBytes, readMidi } from '../src/utils/midiBytes'
+import { fileFromArgs } from './openWith'
+import { practiceStore } from './practiceHistory'
+import { findMovedSongs, pruneRecords, type KeyRecords } from './movedSongs'
+import { fileHasLyrics } from '../src/utils/lyricsCheck'
 import { KEYBOARD_GROUPS } from '../src/utils/keyboardGroups'
-import { nextOrfeoVersion, stripOrfeoSuffix } from '../src/utils/orfeoVersioning'
+import { nextOrfeoVersion, stripOrfeoSuffix, isOrfeoVersionBase } from '../src/utils/orfeoVersioning'
+import { downloadEnding, newerRelease } from '../src/utils/newRelease'
 import type { Hand } from '../src/types'
+import { t, applyLanguage, chooseStartup, defaultChoice } from '../src/utils/i18n'
+import { bootState, refresh, download, rememberReady, hasDevOverrides, devDownloadDeps, mayRemember, type DevOverrides } from './translations'
+import bundledTranslations from '../src/i18n/translations.json'
+import type { Snapshot } from '../src/i18n/readiness'
 
 // ── Electron defaults app.getName() to package.json's "name" ("orfeo"),
 // not "productName" ("Orfeo") — that name feeds app.getPath('userData'),
@@ -24,8 +45,78 @@ app.setName('Orfeo')
 
 // ── Module-level window reference — needed by the close handler and IPC send ──────
 let mainWin: BrowserWindow | null = null
+
+// ── File windows belong to Orfeo's window: a sheet on macOS, modal everywhere.
+// Without a parent they float free, and Orfeo stays clickable behind them. ────
+const openDialog = (options: Electron.OpenDialogOptions) =>
+  mainWin ? dialog.showOpenDialog(mainWin, options) : dialog.showOpenDialog(options)
+const saveDialog = (options: Electron.SaveDialogOptions) =>
+  mainWin ? dialog.showSaveDialog(mainWin, options) : dialog.showSaveDialog(options)
+// ── Linux: Wayland with an NVIDIA card draws through XWayland (issue #18) ──
+// On some of these (Fedora 45, KDE Plasma, Wayland, NVIDIA's own driver) the
+// window drew once and then never again: the song played, the screen stayed
+// put, and the next start came up black. Running through XWayland (X11 inside
+// Wayland) draws normally. Only that combination is changed; starting Orfeo
+// with your own --ozone-platform=… (wayland to try native Wayland) wins.
+// Must be set before the app is ready.
+if (process.platform === 'linux') {
+  const wayland = process.env.XDG_SESSION_TYPE === 'wayland' || !!process.env.WAYLAND_DISPLAY
+  const nvidia = existsSync('/proc/driver/nvidia/version')
+  const chosen = app.commandLine.hasSwitch('ozone-platform') || process.argv.some(a => a.startsWith('--ozone-platform'))
+  if (wayland && nvidia && !chosen) app.commandLine.appendSwitch('ozone-platform', 'x11')
+}
+
 // ── Set by app:confirm-close so the renderer-triggered re-close passes through ──
 let allowClose = false
+// ── A close always gets through. The page answers at once (app:close-heard)
+// and may then ask about unsaved changes for as long as you need. Without an
+// answer Orfeo would stay running with no way to close it, and the next start
+// would only bring that dead window back (single-instance lock). A page that is
+// only busy can't answer either, and closing it could lose unsaved changes, so
+// after CLOSE_ANSWER_MS Orfeo asks (a system dialog, drawn even when the page
+// isn't): Wait, or Close Orfeo. An answer arriving meanwhile takes the question
+// away and the usual close goes on. A crashed page closes at once. ───────────
+const CLOSE_ANSWER_MS = 5000
+let closePending = false                     // asked the page, no answer yet
+let closeAnswerTimer: ReturnType<typeof setTimeout> | null = null
+let closeQuestion: AbortController | null = null
+let pageGone = false
+function closeRegardless(win: BrowserWindow) {
+  if (closeAnswerTimer) { clearTimeout(closeAnswerTimer); closeAnswerTimer = null }
+  allowClose = true
+  if (!win.isDestroyed()) win.destroy()
+}
+async function askToCloseRegardless(win: BrowserWindow) {
+  closeAnswerTimer = null
+  if (win.isDestroyed() || !closePending || closeQuestion) return
+  closeQuestion = new AbortController()
+  const { response } = await dialog.showMessageBox(win, {
+    type: 'warning', noLink: true, defaultId: 0, cancelId: 0, signal: closeQuestion.signal,
+    buttons: [t`Wait`, t`Close Orfeo`],
+    message: t`Orfeo isn't responding`,
+    detail: t`It may still be busy and answer in a moment. If you close it now, changes you haven't saved are lost.`,
+  })
+  closeQuestion = null
+  if (response === 1 && closePending) closeRegardless(win)
+}
+ipcMain.on('app:close-heard', () => {
+  closePending = false
+  if (closeAnswerTimer) { clearTimeout(closeAnswerTimer); closeAnswerTimer = null }
+  closeQuestion?.abort()   // it answered after all: the usual close goes on
+})
+
+// ── Demo songs that came with Orfeo before 2.0 and are lessons since: an old
+// copy nobody has touched (the very same bytes) is replaced by the lesson. A
+// file changed in any way is left alone. ─────────────────────────────────────
+const OLD_DEMOS: Record<string, string> = {
+  'Mozart - Rondo Alla Turca.mid': 'c14299cbdd34c8b2081da84dc06519ef8a52a0d589ee53c758d28b8e3d727d1c',
+  'Scott Joplin - The Entertainer.mid': '33e4e81ee64ffb2edf90d1c6a1ddee7276507296bfb915c2bb775231a467f066',
+}
+async function isOldDemo(name: string, path: string): Promise<boolean> {
+  if (!OLD_DEMOS[name]) return false
+  const bytes = await readFile(path).catch(() => null)
+  return !!bytes && createHash('sha256').update(bytes).digest('hex') === OLD_DEMOS[name]
+}
 
 // ── Recursively copies MIDI/notation files from `srcDir` into `destDir`,
 // preserving subfolder structure (so e.g. public/demo/musicxml/ lands at
@@ -45,7 +136,7 @@ async function copyDemoFilesRecursive(srcDir: string, destDir: string): Promise<
     } else if (/\.(mid|midi|kar|musicxml|xml|mxl|gp|gp3|gp4|gp5|gpx|cap)$/i.test(entry.name)) {
       const destPath = join(destDir, entry.name)
       const exists = await access(destPath).then(() => true).catch(() => false)
-      if (!exists) await copyFile(srcPath, destPath)
+      if (!exists || await isOldDemo(entry.name, destPath)) await copyFile(srcPath, destPath)
     }
   }
 }
@@ -61,7 +152,7 @@ async function ensureDemoFolder(): Promise<void> {
   // ── Source path: extraResources lands at resources/demo/ in production ───
   const srcDir = app.isPackaged
     ? join(process.resourcesPath, 'demo')
-    : join(app.getAppPath(), 'public', 'demo')
+    : join(app.getAppPath(), 'public', 'Demo')
 
   await copyDemoFilesRecursive(srcDir, targetDir)
 }
@@ -104,10 +195,25 @@ function nextAvailableOrfeoPath(orfeoDir: string, rawBase: string): string {
   return join(orfeoDir, `${strippedBase}_ORFEO_v${version}.mid`)
 }
 
+// ── Where a save lands (see isOrfeoVersionBase, src/utils/orfeoVersioning.ts):
+// a change to the music → the next free _ORFEO_vN; anything else → the same
+// edit file, when the song open is already one of Orfeo's versions. The
+// original is never overwritten. ────────────────────────────────────────────
+async function saveOutputPath(sourcePath: string, newVersion: boolean): Promise<string> {
+  const orfeoDir = await getOrfeoOutputDir(sourcePath)
+  const rawBase  = basename(sourcePath).replace(/\.midi?$/i, '')
+  const same = (a: string) => resolve(a).toLowerCase()   // either slash, any case (resolve also drops a trailing slash)
+  const inOrfeoDir = same(dirname(sourcePath)) === same(orfeoDir)
+  if (!newVersion && inOrfeoDir && isOrfeoVersionBase(rawBase)) return sourcePath
+  return nextAvailableOrfeoPath(orfeoDir, rawBase)
+}
+
 // ── Main window ────────────────────────────────────────────────────────────
 function createWindow() {
   const win = new BrowserWindow({
-    width: 1400, height: 900, minWidth: 900, minHeight: 600,
+    // smallest: the room a 1920 laptop at 150 % Windows scaling gives (1280 wide,
+    // about 690 tall above the taskbar); 900 × 600 was too small to use (22. 11.)
+    width: 1400, height: 900, minWidth: 1280, minHeight: 680,
     backgroundColor: '#111116',
     show: false,
     titleBarStyle: 'hidden',
@@ -126,17 +232,28 @@ function createWindow() {
   // Chromium's own accelerator handling sees them. ─────────────────────────
   win.webContents.setVisualZoomLevelLimits(1, 1)
   {
+    fitToWindow = loadPrefs().fitToWindow !== false
     const saved = loadPrefs().appZoom
     applyZoom(win, ZOOM_STEPS.includes(saved) ? saved : 100, false)
   }
   // ── Shrinking the window below what the current zoom needs is the same
-  // 900×600-floor violation the cap exists to prevent — re-clamp rather
+  // smallest-window-size violation the cap exists to prevent — re-clamp rather
   // than only checking at the moment of a zoom action. ────────────────────
   win.on('resize', () => {
     if (currentZoomPercent > maxAllowedZoomPercent(win)) applyZoom(win, currentZoomPercent)
+    else setFactor(win)   // the fit follows the window's size (FIT_DESIGN)
   })
+  // a page load starts at Chromium's own zoom for the page: set ours again
+  win.webContents.on('did-finish-load', () => { appliedFactor = 0; setFactor(win) })
   win.webContents.on('before-input-event', (event, input) => {
     if (input.type !== 'keyDown') return
+    // ── Developer tools (Ctrl+Shift+I or F12) — the user manual asks for
+    // them in bug reports. Electron's default menu normally provides the
+    // shortcut, but that menu is switched off (Menu.setApplicationMenu(null),
+    // see app.whenReady), so the installed app needs it here. ────────────────
+    if (input.key === 'F12' || ((input.control || input.meta) && input.shift && !input.alt && input.code === 'KeyI')) {
+      event.preventDefault(); win.webContents.toggleDevTools(); return
+    }
     if (!(input.control || input.meta) || input.shift || input.alt) return
     if (input.key === '+' || input.key === '=' || input.code === 'NumpadAdd') {
       event.preventDefault(); stepZoom(win, 1)
@@ -157,6 +274,8 @@ function createWindow() {
     win.maximize()
     win.show()
   })
+  // A reload starts the page over: hold songs until it asks for them again
+  win.webContents.on('did-start-loading', () => { rendererTakesSongs = false })
   // ── Intercept close: delegate all confirm dialogs to the renderer ─────────
   // Prevents the close, tells the renderer to resolve any pending state
   // (Note Editor unsaved edits, pending imported file), then waits for the
@@ -164,18 +283,22 @@ function createWindow() {
   win.on('close', (e) => {
     if (allowClose) return // set by app:confirm-close — let it through
     e.preventDefault()
-    win.webContents.send('app:save-before-close')
+    if (pageGone) { closeRegardless(win); return }   // nobody left to ask
+    // asked once is enough: a busy page gets it when it's free again
+    if (!closePending) { closePending = true; win.webContents.send('app:save-before-close') }
+    if (!closeAnswerTimer && !closeQuestion) closeAnswerTimer = setTimeout(() => askToCloseRegardless(win), CLOSE_ANSWER_MS)
   })
+  // a crashed page can't answer; a reloaded one can again
+  win.webContents.on('render-process-gone', () => { pageGone = true })
+  win.webContents.on('did-finish-load', () => { pageGone = false; closePending = false })
 }
 
 // ── Prefs ──────────────────────────────────────────────────────────────────
 function getPrefsPath() { return join(app.getPath('userData'), 'orfeo-prefs.json') }
-function loadPrefs(): Record<string, any> {
-  try { const p = getPrefsPath(); if (existsSync(p)) return JSON.parse(readFileSync(p, 'utf-8')) } catch {}
-  return {}
-}
+// Crash-safe: a spare file swapped in, a backup per run (electron/prefsFile.ts)
+function loadPrefs(): Record<string, any> { return readPrefsFile(getPrefsPath()) }
 function savePrefs(data: Record<string, any>) {
-  try { writeFileSync(getPrefsPath(), JSON.stringify({ ...loadPrefs(), ...data }, null, 2)) } catch {}
+  try { writePrefsFile(getPrefsPath(), { ...loadPrefs(), ...data }) } catch {}
 }
 ipcMain.handle('prefs:get', async () => loadPrefs())
 
@@ -189,7 +312,77 @@ function dialogDir(kind: string): string | undefined {
 function rememberDialogDir(kind: string, dir: string) {
   savePrefs({ dialogDirs: { ...loadPrefs().dialogDirs, [kind]: dir } })
 }
-ipcMain.handle('prefs:set', async (_e, data) => savePrefs(data))
+ipcMain.handle('prefs:set', async (_e, data) => { if (!resetting) savePrefs(data) })
+
+// ── Starting over (src/utils/resetPrefs.ts) ─────────────────────────────────
+// The page keeps saving for a moment after a reset (the playlist after a second,
+// the keyboard settings after 300 ms): from the reset until the page has
+// reloaded, those saves are let go, so nothing old is written back.
+let resetting = false
+function reloadAfterReset(win: BrowserWindow | null) {
+  if (!win || win.isDestroyed()) { resetting = false; return }
+  win.webContents.once('did-navigate', () => { resetting = false })
+  win.webContents.reloadIgnoringCache()
+}
+/** Reset settings: every option as a new install has it; your work with the songs stays */
+ipcMain.handle('reset:settings', async (e, opts: { keyboards?: boolean }) => {
+  resetting = true
+  try { writePrefsFile(getPrefsPath(), resetSettings(loadPrefs(), { keyboards: !!opts?.keyboards })) }
+  catch { resetting = false; return false }
+  const win = BrowserWindow.fromWebContents(e.sender)
+  if (win) applyZoom(win, 100, false)
+  reloadAfterReset(win)
+  return true
+})
+/** This Orfeo is a fresh-install window (opened from Dev Tools, its own empty memory) */
+const isFreshWindow = process.env.ORFEO_FRESH_INSTALL === '1'
+ipcMain.handle('dev:isFreshWindow', () => isFreshWindow)
+/** Reset Library (Dev Tools): forgets the parts chosen. A copy of everything it
+ *  takes goes to "Reset backups" beside the settings first. Song files are never
+ *  touched. Only in a fresh-install window (6. 12., the user): never your everyday memory. */
+ipcMain.handle('reset:library', async (e, asked: unknown) => {
+  const parts = libraryParts(asked)
+  if (!parts.length || !isFreshWindow) return false
+  resetting = true
+  const dir = app.getPath('userData')
+  const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-')
+  const backup = join(dir, 'Reset backups', stamp)
+  try {
+    await mkdir(backup, { recursive: true })
+    const files = ['orfeo-prefs.json', ...parts.flatMap(p => PART_FILES[p])]
+    for (const f of files) if (existsSync(join(dir, f))) await cp(join(dir, f), join(backup, f), { recursive: true })
+    writePrefsFile(getPrefsPath(), resetLibrary(loadPrefs(), parts))
+    if (parts.includes('folder')) { forgetReadings(); handReadsDone = []; if (handReadsTimer) { clearTimeout(handReadsTimer); handReadsTimer = null } }
+    for (const f of parts.flatMap(p => PART_FILES[p])) await rm(join(dir, f), { recursive: true, force: true })
+  } catch (err) { console.error('[Orfeo] reset:library failed:', err); resetting = false; return false }
+  reloadAfterReset(BrowserWindow.fromWebContents(e.sender))
+  return true
+})
+/** Dev Tools: Orfeo starts again like a new install — its own empty memory
+ *  folder, made new each time — and this window closes (6. 12., the user: the
+ *  fresh one must not depend on this one; how it starts: freshLaunch.ts). Songs
+ *  it saves still go into the real Library on disk. */
+ipcMain.handle('dev:freshWindow', async () => {
+  const root = join(tmpdir(), 'orfeo-fresh-install')
+  try { await rm(root, { recursive: true, force: true }) } catch { /* one still open holds it: a new name */ }
+  const home = existsSync(root) ? `${root}-${Date.now()}` : root
+  await mkdir(home, { recursive: true })
+  const env: NodeJS.ProcessEnv = { ...process.env, ORFEO_FRESH_HOME: home, ORFEO_FRESH_INSTALL: '1' }
+  // its own page server, never this window's
+  delete env.ELECTRON_RENDERER_URL
+  // for checking the fresh window from outside (test scripts): its own debugging port
+  const debugPort = process.env.ORFEO_FRESH_DEBUG_PORT
+  delete env.ORFEO_FRESH_DEBUG_PORT
+  const how = freshLaunch({
+    isPackaged: app.isPackaged, execPath: process.execPath, appPath: app.getAppPath(),
+    portableFile: process.env.PORTABLE_EXECUTABLE_FILE, nodePath: process.env.npm_node_execpath, debugPort,
+  }, join)
+  const child = spawn(how.command, how.args, { cwd: how.cwd, env, detached: true, stdio: 'ignore', windowsHide: how.hidden })
+  child.unref()
+  // a moment for the new one to get going, then this window closes
+  setTimeout(() => app.quit(), 1500)
+  return home
+})
 
 // ── App zoom (Ctrl +/−/0) ────────────────────────────────────────────────
 // Behaves like browser zoom — separate from both Windows display scaling
@@ -203,17 +396,57 @@ ipcMain.handle('prefs:set', async (_e, data) => savePrefs(data))
 const ZOOM_STEPS = [80, 90, 100, 110, 125, 150, 175, 200]
 let currentZoomPercent = 100
 
+// ── Fit to a small window — the whole app is laid out at FIT_DESIGN (in
+// CSS pixels) and scaled down to fill a smaller window, the way the Settings
+// window scales its cards: fonts, icons, bars, keyboard, everything in
+// proportion, down to the window's minimum size, instead of cutting off what
+// doesn't fit (a 1366-pixel laptop clipped the queue button and practice
+// mode's tempo arrows). A window at or above FIT_DESIGN draws at 1:1. The
+// player's own zoom (Ctrl +/−, Settings) multiplies on top and is what's
+// saved and shown; the fit is never saved. ─────────────────────────────────
+const FIT_DESIGN = { w: 1720, h: 720 }   // the width the top bar needs to show everything (its three thirds), measured 22. 11.
+// the window's own buttons (minimise, maximise, close) keep their size while
+// the app shrinks around them, so they're left out of what's scaled
+const CAPTION_BUTTONS_W = 150
+// Only as much as needed so nothing is cut off: about 76 % on a 1366 laptop,
+// 75 % at 1330 wide, about 72 % at the smallest window (1280 wide) — the user's
+// choice (22. 11.) over a 75 % floor that cut off the top bar's right end in
+// windows narrower than 1330. Settings › Appearance › Fit to small windows
+// switches the shrinking off (prefs fitToWindow, on by default).
+let fitToWindow = true
+function fitFactorFor(width: number, height: number): number {
+  if (!fitToWindow || width <= 0 || height <= 0) return 1
+  return Math.min(1, (width - CAPTION_BUTTONS_W) / (FIT_DESIGN.w - CAPTION_BUTTONS_W), height / FIT_DESIGN.h)
+}
+function fitFactor(win: BrowserWindow): number {
+  const [w, h] = win.getContentSize()
+  return fitFactorFor(w, h)
+}
+let appliedFactor = 0
+function setFactor(win: BrowserWindow) {
+  // a minimised window reports its size as 0 × 0: nothing to fit, and a zero or
+  // negative factor makes setZoomFactor throw (an error box from the main process)
+  if (win.isDestroyed() || win.isMinimized()) return
+  const [w, h] = win.getContentSize()
+  if (w <= 0 || h <= 0) return
+  const f = Math.max(0.25, (currentZoomPercent / 100) * fitFactor(win))
+  if (Math.abs(f - appliedFactor) < 0.0005) return
+  appliedFactor = f
+  win.webContents.setZoomFactor(f)
+}
+
 // ── Highest step whose logical viewport (window size ÷ zoom) still fits
 // the window's own documented minimum size — read live via
-// getMinimumSize() rather than duplicating the 900×600 from createWindow's
+// getMinimumSize() rather than duplicating the smallest size from createWindow's
 // BrowserWindow options, so the two can never drift apart. ────────────────
 function maxAllowedZoomPercent(win: BrowserWindow): number {
   const [minW, minH] = win.getMinimumSize()
   const { width, height } = win.getBounds()
   let max = ZOOM_STEPS[0]
   for (const step of ZOOM_STEPS) {
-    const logicalW = width  / (step / 100)
-    const logicalH = height / (step / 100)
+    const fit = fitFactorFor(width, height)
+    const logicalW = width  / (step / 100 * fit)
+    const logicalH = height / (step / 100 * fit)
     if (logicalW >= minW && logicalH >= minH) max = step
   }
   return max
@@ -224,7 +457,7 @@ function applyZoom(win: BrowserWindow, requestedPercent: number, persist = true)
   const percent = Math.min(requestedPercent, cap)
   const capped = percent < requestedPercent
   currentZoomPercent = percent
-  win.webContents.setZoomFactor(percent / 100)
+  setFactor(win)
   if (persist) savePrefs({ appZoom: percent })
   // Sent unconditionally, even when the value didn't actually change (e.g.
   // repeatedly hitting the cap) — the renderer's transient hint needs to
@@ -244,6 +477,10 @@ function stepZoom(win: BrowserWindow, direction: 1 | -1) {
 ipcMain.handle('zoom:get', async () => {
   if (!mainWin) return { percent: currentZoomPercent, steps: ZOOM_STEPS, max: 200 }
   return { percent: currentZoomPercent, steps: ZOOM_STEPS, max: maxAllowedZoomPercent(mainWin) }
+})
+ipcMain.handle('zoom:fit', async (_e, on: boolean) => {
+  fitToWindow = on !== false
+  if (mainWin) { appliedFactor = 0; setFactor(mainWin) }
 })
 ipcMain.handle('zoom:set', async (_e, percent: number) => {
   if (!mainWin) return null
@@ -287,6 +524,7 @@ function appendFileLogEvent(filePath: string, event: FileLogEvent) {
 // the renderer's remapLibraryPaths (favourites/hidden) already uses.
 function remapFileLog(pairs: { oldPath: string; newPath: string }[]) {
   if (pairs.length === 0) return
+  try { practice().remap(pairs) } catch {}   // practice numbers follow the song too
   const log = loadFileLog()
   let changed = false
   for (const { oldPath, newPath } of pairs) {
@@ -325,6 +563,43 @@ function parseHistoryFromMidi(midi: Midi): FileLogEvent[] {
   return events.sort((a, b) => a.timestamp - b.timestamp)
 }
 
+// ── Practice numbers per song (practice mode): their own files, see practiceHistory.ts ──
+// histories from before keys.json find a moved song by the key the Library scan
+// remembered for its old place (Settings › Tempo warnings' scan, libraryTrustIndex)
+function scanKeys(): Map<string, string> {
+  const ix = loadPrefs().libraryTrustIndex
+  const out = new Map<string, string>()
+  if (ix && typeof ix === 'object') for (const [k, v] of Object.entries(ix as Record<string, { songKey?: unknown }>)) {
+    if (typeof v?.songKey === 'string') out.set(k.replace(/\\/g, '/').toLowerCase(), v.songKey)
+  }
+  return out
+}
+const practice = () => practiceStore(join(app.getPath('userData'), 'practice'), {
+  legacyKey: (p) => scanKeys().get(p.replace(/\\/g, '/').toLowerCase()),
+})
+// a new version of a song carries on its practice history (practiceHistory.ts carry)
+function carryPracticeHistory(from: string | undefined, to: string): void {
+  if (from) try { practice().carry(from, to) } catch {}
+}
+ipcMain.handle('practice:load', async (_e, song: string) => { try { return practice().load(song) } catch { return null } })
+ipcMain.handle('practice:save', async (_e, song: string, data: unknown) => { if (resetting) return false; try { practice().save(song, data); return true } catch { return false } })
+ipcMain.handle('practice:forget', async (_e, song: string) => { try { practice().forget(song) } catch {} })
+ipcMain.handle('practice:saveCsv', async (_e, name: string, text: string) => {
+  const result = await saveDialog({ defaultPath: join(app.getPath('documents'), name), filters: [{ name: 'CSV', extensions: ['csv'] }] })
+  if (result.canceled || !result.filePath) return null
+  await writeFile(result.filePath, '\ufeff' + text, 'utf-8')   // the mark tells spreadsheets it's UTF-8
+  return result.filePath
+})
+
+// Share my hands for improving Orfeo (practice/shareHands.ts): the compressed file of
+// anonymous numbers, saved where the player chooses (Documents by default)
+ipcMain.handle('hands:saveShare', async (_e, name: string, bytes: Uint8Array) => {
+  const result = await saveDialog({ defaultPath: join(app.getPath('documents'), name), filters: [{ name: 'Orfeo hands', extensions: ['gz'] }] })
+  if (result.canceled || !result.filePath) return null
+  await writeFile(result.filePath, Buffer.from(bytes))
+  return result.filePath
+})
+
 ipcMain.handle('fileinfo:getLog', async (_e, filePath: string) => {
   const sidecar = loadFileLog()[normLogPath(filePath)] ?? []
   let embedded: FileLogEvent[] = []
@@ -360,6 +635,17 @@ ipcMain.handle('fileinfo:listVersions', async (_e, filePath: string) => {
 ipcMain.handle('app:getDemoFolder', async () => {
   const demoPath = join(app.getPath('userData'), 'Demo')
   return existsSync(demoPath) ? demoPath : null
+})
+
+// ── Licenses window: the copies that ship with the app (extraResources) ──────
+ipcMain.handle('app:readLicenses', () => {
+  const dir = app.isPackaged ? join(process.resourcesPath, 'licenses') : app.getAppPath()
+  try {
+    return {
+      orfeo: readFileSync(join(dir, 'LICENSE.md'), 'utf-8'),
+      thirdParty: readFileSync(join(dir, 'THIRD_PARTY_LICENSES.md'), 'utf-8'),
+    }
+  } catch { return null }
 })
 
 // ── Open MIDI file ─────────────────────────────────────────────────────────
@@ -488,8 +774,8 @@ ipcMain.handle('soundfont:read', (_e, id: string) => {
 // copy pattern as fs:copyMidiToLibrary. Returns the new entry's id, or null if
 // the user cancelled the picker. ───────────────────────────────────────────────
 ipcMain.handle('soundfont:import', async () => {
-  const result = await dialog.showOpenDialog({
-    title: 'Import SoundFont',
+  const result = await openDialog({
+    title: t`Import SoundFont`,
     defaultPath: dialogDir('soundfont'),
     filters: [{ name: 'SoundFont', extensions: ['sf2', 'sf3'] }],
     properties: ['openFile'],
@@ -526,14 +812,20 @@ function httpsGetFollow(url: string, onResponse: (res: import('http').IncomingMe
   }).on('error', (e: Error) => onResponse({ statusCode: 0, message: e.message } as any))
 }
 
+// One download per sound set: two of the same would share a temporary file, and
+// the second to finish would find it already gone
+const activeSoundfontDownloads = new Map<string, Promise<{ ok: boolean; error?: string }>>()
+
 ipcMain.handle('soundfont:download', (e, id: string) => {
   const entry = SOUNDFONT_CATALOG[id]
   const destPath = soundfontPath(id)
   if (!entry || !destPath) return Promise.resolve({ ok: false, error: 'Unknown soundfont' })
-  return new Promise<{ ok: boolean; error?: string }>((resolve) => {
+  const active = activeSoundfontDownloads.get(id)
+  if (active) return active
+  const download = new Promise<{ ok: boolean; error?: string }>((resolve) => {
     httpsGetFollow(entry.url, (res) => {
       if (!res.statusCode || res.statusCode >= 400) {
-        resolve({ ok: false, error: `Download failed: HTTP ${res.statusCode ?? (res as any).message ?? 'unknown'}` })
+        resolve({ ok: false, error: t`Download failed: HTTP ${res.statusCode ?? (res as any).message ?? 'unknown'}` })
         return
       }
       const total = Number(res.headers?.['content-length'] ?? 0)
@@ -547,21 +839,28 @@ ipcMain.handle('soundfont:download', (e, id: string) => {
       res.pipe(file)
       file.on('finish', () => {
         file.close(() => {
-          require('fs').renameSync(tmpPath, destPath)
+          try {
+            require('fs').renameSync(tmpPath, destPath)
+          } catch (err) {
+            resolve({ ok: false, error: (err as Error).message })
+            return
+          }
           e.sender.send('soundfont:progress', { id, progress: 1 })
           resolve({ ok: true })
         })
       })
       file.on('error', (err: Error) => resolve({ ok: false, error: err.message }))
     })
-  })
+  }).finally(() => activeSoundfontDownloads.delete(id))
+  activeSoundfontDownloads.set(id, download)
+  return download
 })
 ipcMain.handle('dialog:openMidi', async () => {
-  const result = await dialog.showOpenDialog({
-    title: 'Open MIDI File',
+  const result = await openDialog({
+    title: t`Open MIDI File`,
     defaultPath: dialogDir('midi'),
     filters: [
-      { name: 'MIDI & Score Files', extensions: ['mid', 'midi', 'kar', 'musicxml', 'xml', 'mxl', 'gp', 'gp3', 'gp4', 'gp5', 'gpx', 'cap'] },
+      { name: t`MIDI & Score Files`, extensions: ['mid', 'midi', 'kar', 'musicxml', 'xml', 'mxl', 'gp', 'gp3', 'gp4', 'gp5', 'gpx', 'cap'] },
     ],
     properties: ['openFile'],
   })
@@ -574,8 +873,10 @@ ipcMain.handle('dialog:openMidi', async () => {
 
 // ── Library folder ─────────────────────────────────────────────────────────
 ipcMain.handle('dialog:openFolder', async () => {
-  const result = await dialog.showOpenDialog({
-    title: 'Select MIDI Library Folder', defaultPath: loadPrefs().libraryFolder, properties: ['openDirectory'],
+  const result = await openDialog({
+    // createDirectory: macOS only offers New Folder when asked; Windows always does.
+    // message: a macOS sheet shows no title
+    title: t`Select MIDI Library Folder`, message: t`Select MIDI Library Folder`, defaultPath: loadPrefs().libraryFolder, properties: ['openDirectory', 'createDirectory'],
   })
   if (result.canceled || !result.filePaths[0]) return null
   const folderPath = result.filePaths[0]
@@ -597,22 +898,51 @@ ipcMain.handle('dialog:openFolder', async () => {
   }
   return folderPath
 })
-ipcMain.handle('fs:scanMidiFolder', async (_e, folderPath: string) => {
-  function scanDir(dir: string): { name: string; path: string }[] {
-    try {
-      const results: { name: string; path: string }[] = []
-      const entries = readdirSync(dir, { withFileTypes: true })
-      for (const e of entries) {
-        if (e.isDirectory()) {
-          results.push(...scanDir(join(dir, e.name)))
-        } else if (e.isFile() && /\.(mid|midi|kar|musicxml|xml|mxl|gp|gp3|gp4|gp5|gpx|cap)$/i.test(e.name)) {
-          results.push({ name: e.name, path: join(dir, e.name) })
-        }
-      }
-      return results
-    } catch { return [] }
+ipcMain.handle('fs:scanMidiFolder', (_e, folderPath: string) => scanMidiFolder(folderPath))
+
+// ── Lesson versions: the original a version came from, and removing a version.
+// The original: the name a rebuilt version keeps inside (practice/arrangedMark.ts),
+// else the same name without _ORFEO_vN beside the Orfeo folder. Only an
+// _ORFEO_vN file can be removed, and it goes to the bin, never deleted outright.
+function originalOfVersion(versionPath: string): string | null {
+  try {
+    const kept = arrangedIn((new Midi(readFileSync(versionPath)).header as any).meta)
+    for (const p of kept ? originalPlaces(versionPath, kept.original) : []) if (existsSync(p) && resolve(p) !== resolve(versionPath)) return p
+  } catch { /* unreadable: try the name */ }
+  if (!isOrfeoVersionBase(basename(versionPath).replace(/\.midi?$/i, ''))) return null
+  for (const p of originalCandidates(versionPath)) if (existsSync(p)) return p
+  return null
+}
+ipcMain.handle('library:originalOf', (_e, versionPath: string) => originalOfVersion(versionPath))
+// Every version of a song (practice mode's Version switch, practice/songVersions.ts):
+// the original, and each _ORFEO_vN of it in its Orfeo folder (where saveOutputPath
+// puts them), from any one of them. Only lists: nothing is created or read here
+// but a version's own mark, to find its original.
+ipcMain.handle('library:versionsOf', (_e, songPath: string) => {
+  if (typeof songPath !== 'string' || !songPath) return { original: null, versions: [] }
+  const rawBase = basename(songPath).replace(/\.midi?$/i, '')
+  const isVersion = isOrfeoVersionBase(rawBase)
+  const original = isVersion ? originalOfVersion(songPath) : (existsSync(songPath) ? songPath : null)
+  const fromDir = dirname(isVersion && original ? original : songPath)
+  const orfeoDir = basename(fromDir).toLowerCase() === 'orfeo' ? fromDir : join(fromDir, 'Orfeo')
+  const base = stripOrfeoSuffix(isVersion && original ? basename(original).replace(/\.midi?$/i, '') : rawBase)
+  const re = new RegExp(`^${base.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}_ORFEO_v(\\d+)\\.mid$`, 'i')
+  const versions: { path: string; n: number }[] = []
+  try {
+    for (const name of readdirSync(orfeoDir)) {
+      const m = name.match(re)
+      if (m) versions.push({ path: join(orfeoDir, name), n: parseInt(m[1], 10) })
+    }
+  } catch { /* no Orfeo folder yet: no versions */ }
+  // the open version itself, should it sit elsewhere
+  if (isVersion && !versions.some(v => resolve(v.path).toLowerCase() === resolve(songPath).toLowerCase())) {
+    versions.push({ path: songPath, n: parseInt(rawBase.match(/_ORFEO_v(\d+)$/i)![1], 10) })
   }
-  return scanDir(folderPath).sort((a, b) => a.name.localeCompare(b.name))
+  return { original, versions }
+})
+ipcMain.handle('library:removeVersion', async (_e, versionPath: string) => {
+  if (!isOrfeoVersionBase(basename(versionPath).replace(/\.midi?$/i, ''))) return { ok: false }
+  try { await shell.trashItem(versionPath); return { ok: true } } catch (e: any) { return { ok: false, message: e?.message } }
 })
 // ── Size + modified time for many files at once (no reads) — lets the
 // tempo-warning Library scan skip files it has already checked. ─────────
@@ -624,13 +954,53 @@ ipcMain.handle('fs:statFiles', async (_e, paths: string[]) => {
   return out
 })
 
+// ── Songs moved or renamed outside Orfeo (electron/movedSongs.ts): the marked
+// songs (tags, queue, stars, hidden) gone from their place, and where in the
+// Library each went. The file log and practice history follow here; the
+// renderer moves the rest. dryRun (Dev Tools): only finds, changes nothing.
+const keyRecordsPath = () => join(app.getPath('userData'), 'library-keys.json')
+ipcMain.handle('library:findMoved', async (_e, wanted: string[], library: string[], dryRun?: boolean) => {
+  if (!Array.isArray(wanted) || !Array.isArray(library)) return []
+  let records: KeyRecords = {}
+  try { if (existsSync(keyRecordsPath())) records = JSON.parse(readFileSync(keyRecordsPath(), 'utf-8')) } catch {}
+  const legacy = scanKeys()
+  const pairs = await findMovedSongs(wanted, library, records, {
+    stat: async (p) => { try { const st = await stat(p); return st.isFile() ? { size: st.size, mtime: Math.round(st.mtimeMs) } : null } catch { return null } },
+    read: async (p) => new Uint8Array(await readFile(p)),
+    legacyKey: (p) => legacy.get(p.replace(/\\/g, '/').toLowerCase()),
+  })
+  if (dryRun) return pairs
+  pruneRecords(records, [...wanted, ...library])
+  try { writeFileSync(keyRecordsPath(), JSON.stringify(records)) } catch {}
+  if (pairs.length) remapFileLog(pairs)
+  return pairs
+})
+
+// ── Lyrics check for the Library's lyrics mark: a handful of songs per call, read
+// here so no file travels to the page. Only MIDI-family files; anything over 5 MB
+// or unreadable counts as no lyrics (and isn't retried until it changes). ──────
+ipcMain.handle('lyrics:check', async (_e, paths: string[]) => {
+  const out: { path: string; size: number; mtime: number; lyrics: boolean }[] = []
+  for (const p of Array.isArray(paths) ? paths.slice(0, 50) : []) {
+    if (typeof p !== 'string' || !/\.(mid|midi|kar)$/i.test(p)) continue
+    try {
+      const st = await stat(p)
+      const lyrics = st.size <= 5_000_000 && fileHasLyrics(await readFile(p))
+      out.push({ path: p, size: st.size, mtime: Math.round(st.mtimeMs), lyrics })
+    } catch {}
+  }
+  return out
+})
+
 // ── Export to audio: writes the finished file to <library>/Orfeo/Exports,
 // never over an existing one (wx: two exports at once can't collide either)
 ipcMain.handle('export:save', async (_e, songPath: string, libraryFolder: string | null, fileName: string, bytes: Uint8Array) => {
   const dir = exportsDir(libraryFolder, app.getPath('music'))
   await mkdir(dir, { recursive: true })
+  // The name arrives from the renderer: one plain name inside dir, never a path.
+  const base = safeExportBaseName(dir, fileName)
   for (let tries = 0; tries < 50; tries++) {
-    const name = nextFreeName(new Set(await readdir(dir)), fileName)
+    const name = nextFreeName(new Set(await readdir(dir)), base)
     const path = join(dir, name)
     try { await writeFile(path, bytes, { flag: 'wx' }); return path }
     catch (e: any) { if (e?.code !== 'EEXIST') throw e }
@@ -665,6 +1035,7 @@ ipcMain.handle('fs:getCachedImport',
 // Writes converted MIDI bytes (base64-encoded) to destPath.
 ipcMain.handle('fs:writeCachedImport',
   async (_e, destPath: string, base64: string): Promise<void> => {
+  await mkdir(dirname(destPath), { recursive: true })
   writeFileSync(destPath, Buffer.from(base64, 'base64'))
   appendFileLogEvent(destPath, { type: 'import', timestamp: Date.now(), summary: 'Imported and converted to MIDI' })
 })
@@ -734,13 +1105,7 @@ async function uniqueFolderName(libraryFolder: string, baseName: string): Promis
 
 // Real subfolder names at libraryFolder root (one level) — includes empty folders,
 // unlike the file-derived grouping the renderer builds from scanMidiFolder results.
-ipcMain.handle('fs:listLibraryFolders', async (_e, libraryFolder: string) => {
-  try {
-    return readdirSync(libraryFolder, { withFileTypes: true })
-      .filter(e => e.isDirectory())
-      .map(e => e.name)
-  } catch { return [] }
-})
+ipcMain.handle('fs:listLibraryFolders', (_e, libraryFolder: string) => listFolderNames(libraryFolder))
 
 ipcMain.handle('fs:createLibraryFolder', async (_e, libraryFolder: string, name: string) => {
   const baseName = basename(name).trim() || 'New Folder'
@@ -834,15 +1199,17 @@ ipcMain.handle('fs:moveLibraryFiles', async (
 })
 
 ipcMain.handle('dialog:saveFile', async (_e, opts: { defaultPath: string; filters: any[] }) => {
-  const result = await dialog.showSaveDialog({ defaultPath: opts.defaultPath, filters: opts.filters })
+  const result = await saveDialog({ defaultPath: opts.defaultPath, filters: opts.filters })
   return result.canceled ? null : result.filePath
 })
 
 ipcMain.handle('editor:save', async (_e, payload: {
   filePath: string
   outputPath: string
-  includedTracks: { index: number; newProgram: number; name?: string; color?: string; splitHand?: 'L' | 'R'; visible?: boolean; showOnKeyboard?: boolean }[]
+  includedTracks: { index: number; newProgram: number; name?: string; color?: string; splitHand?: 'L' | 'R'; visible?: boolean; showOnKeyboard?: boolean; muted?: boolean }[]
   mergeGroups: number[][]
+  // Mixer values saved in the same version (the save badge's Save all)
+  mixer?: { index: number; volume: number; pan: number; chorus: number; reverb: number }[]
   rhMaxFingers?: number
   lhMaxFingers?: number
   // ── Tempo/Key fold-in — set only when the Playback Editor's "Save Tempo
@@ -852,10 +1219,17 @@ ipcMain.handle('editor:save', async (_e, payload: {
   bpmRatio?: number
   transposeSemitones?: number
   finalKey?: { semitone: number; isMinor: boolean }
+  // the Lesson arranger, on a song whose hands nobody approved yet: the saved
+  // version keeps "not checked yet", so its hands are listened to and
+  // approved before it's a lesson, whatever its tracks are called (17. 12.)
+  handsUnchecked?: boolean
+  // the Lesson arranger: tracks whose long notes are chopped into short ones,
+  // saved as held notes (src/utils/choppedNotes.ts)
+  joinChopped?: number[]
 }) => {
   try {
-    if (!payload.filePath) return { ok: false, message: 'No source file loaded' }
-    const midi = new Midi(readFileSync(payload.filePath))
+    if (!payload.filePath) return { ok: false, message: t`No source file loaded` }
+    const midi = readMidi(readFileSync(payload.filePath))
 
     // ── Restore any hand tags the file already carries — name-suffix (whole-
     // track) or ORFEO_HAND_MAP (mixed-track, now possibly with a parallel
@@ -879,7 +1253,9 @@ ipcMain.handle('editor:save', async (_e, payload: {
       if (!parsed) continue
       const track = midi.tracks[parsed.trackIndex]
       if (!track || parsed.hands.length !== track.notes.length) continue
+      const apply = handsToRestore(parsed) // a stale hint keeps only manual corrections
       track.notes.forEach((note: any, i: number) => {
+        if (!apply[i]) return
         note.hand = parsed.hands[i]
         note.handConfidence = RESTORED_CONFIDENCE
         if (parsed.sources) note.handSource = parsed.sources[i]
@@ -890,8 +1266,15 @@ ipcMain.handle('editor:save', async (_e, payload: {
     // 'manual') keeps its tag untouched; assignHands() only ever runs on
     // whatever's left. Returns hands/sources in the same order as `notes`,
     // so callers can zip them back onto whichever note array they came from. ──
+    const isManualNote = (n: any): boolean => n.handSource === 'manual' && !!n.hand
+    // A raw track as the hand engine's pairing reads it: the name written in
+    // the file, its channel and instrument family.
+    const handTrackOf = (rawIdx: number) => {
+      const t = midi.tracks[rawIdx] as any
+      return { name: t.name ?? '', channel: t.channel ?? -1, group: getGMGroup(t.instrument?.number ?? 0, t.channel === 9), notes: t.notes as any[] }
+    }
     const assignHandsRespectingManual = (notes: any[]): { hands: Hand[]; sources: ('computed' | 'manual')[] } => {
-      const isManual = (n: any) => n.handSource === 'manual' && n.hand
+      const isManual = isManualNote
       const computed = notes.filter(n => !isManual(n))
       const { assignments } = assignHands(computed, { rhMaxFingers: payload.rhMaxFingers, lhMaxFingers: payload.lhMaxFingers })
       const handByNote = new Map<any, Hand>()
@@ -903,14 +1286,41 @@ ipcMain.handle('editor:save', async (_e, payload: {
       }
     }
 
-    // ── Resolve output path into Orfeo/ subfolder — always the next _ORFEO_vN,
-    // never overwrites a prior save (see src/utils/orfeoVersioning.ts). ────────
-    const orfeoDir   = await getOrfeoOutputDir(payload.filePath)
-    const rawBase    = basename(payload.filePath).replace(/\.midi?$/i, '')
-    const outputPath = nextAvailableOrfeoPath(orfeoDir, rawBase)
-
     const noteTrackIndices: number[] = []
     midi.tracks.forEach((t, i) => { if (t.notes.length > 0) noteTrackIndices.push(i) })
+
+    // Chopped notes joined part by part, before any merge: merged first, a held
+    // note of one part would swallow another part's stroke on the same key.
+    let joined = 0
+    const joinedTracks = new Set<number>()
+    for (const i of payload.joinChopped ?? []) {
+      const track = midi.tracks[noteTrackIndices[i]]
+      if (!track) continue
+      joined += joinChopped(track.notes as any[])
+      joinedTracks.add(noteTrackIndices[i])
+    }
+
+    // ── Where it lands (saveOutputPath): a track deleted, split or merged, or
+    // tempo / key saved with it, is a new version; instruments, colours,
+    // names, shown / lights / mute and the Mixer save into the same file. ────
+    const keptTracks = new Set(payload.includedTracks.map(it => it.index)).size
+    const changesMusic = keptTracks < noteTrackIndices.length
+      || payload.mergeGroups.length > 0
+      || joined > 0
+      || payload.includedTracks.some(it => it.splitHand)
+      || (payload.bpmRatio !== undefined && payload.bpmRatio !== 1)
+      || !!payload.transposeSemitones
+    const outputPath = await saveOutputPath(payload.filePath, changesMusic)
+
+    // Mixer values, written the same way mixer:save does, before any track moves
+    for (const ch of payload.mixer ?? []) {
+      const track = midi.tracks[noteTrackIndices[ch.index]]
+      if (!track) continue
+      for (const [cc, value] of [[7, ch.volume], [10, ch.pan / 2 + 0.5], [91, ch.reverb], [93, ch.chorus]] as const) {
+        ;(track.controlChanges as any)[cc] = []
+        track.addCC({ number: cc, value: Math.max(0, Math.min(1, value)), time: 0 })
+      }
+    }
 
     const handsByRawIdx = new Map<number, Hand[]>()
     const sourcesByRawIdx = new Map<number, ('computed' | 'manual')[]>()
@@ -1007,13 +1417,30 @@ ipcMain.handle('editor:save', async (_e, payload: {
       if (group.length < 2) continue
       const idxs = group.map(i => noteTrackIndices[i]).filter((i): i is number => i !== undefined && includedSet.has(i))
       if (idxs.length < 2) continue
+      // Merging the two staves of one instrument: the staves already say
+      // which hand plays what, so that's what the merged track keeps. Any
+      // other merge becomes one part, and its hands are worked out as one.
+      const groupTracks = idxs.map(i => handTrackOf(i))
+      const pairs = findStavePairs(groupTracks)
+      const staffHand = new Map<any, Hand>()
+      if (idxs.length === 2 && pairs.length === 1) {
+        for (const a of assignHandsByTrack(groupTracks, { rhMaxFingers: payload.rhMaxFingers, lhMaxFingers: payload.lhMaxFingers }, isManualNote)) staffHand.set(a.note, a.hand)
+      }
       const base = midi.tracks[idxs[0]]
       for (let i = 1; i < idxs.length; i++) {
         base.notes.push(...midi.tracks[idxs[i]].notes)
-        base.notes.sort((a: any, b: any) => a.time - b.time)
         includedSet.delete(idxs[i])
       }
+      // one key struck once: parts doubling each other in unison become one note
+      dropUnisons(base.notes as any[])
+      // a chopped note whose pieces were shared out between two hands is whole again
+      if (idxs.some(i => joinedTracks.has(i))) joinChopped(base.notes as any[])
 
+      if (staffHand.size > 0) {
+        handsByRawIdx.set(idxs[0], base.notes.map((n: any) => isManualNote(n) ? n.hand : staffHand.get(n)!))
+        sourcesByRawIdx.set(idxs[0], base.notes.map((n: any) => isManualNote(n) ? 'manual' : 'computed'))
+        continue
+      }
       const { hands, sources } = assignHandsRespectingManual(base.notes)
       handsByRawIdx.set(idxs[0], hands)
       sourcesByRawIdx.set(idxs[0], sources)
@@ -1033,16 +1460,22 @@ ipcMain.handle('editor:save', async (_e, payload: {
     // every piano/chromatic/organ track gets the same assignHands() pass and
     // export hint, using the classification midiParser.ts uses on reimport
     // so the two sides agree on what counts as "keyboard-group".
-    for (const rawIdx of includedInOrder) {
-      if (handsByRawIdx.has(rawIdx)) continue
+    // Instrument by instrument, like the parser: two tracks that are one
+    // instrument's staves take their hands from the staves (tagging each
+    // staff on its own split the right hand's staff across both hands).
+    const toTag = includedInOrder.filter(rawIdx => {
+      if (handsByRawIdx.has(rawIdx)) return false
       const track = midi.tracks[rawIdx]
       const isDrum = (track as any).channel === 9
-      if (isDrum || track.notes.length === 0) continue
-      const group = getGMGroup(track.instrument?.number ?? 0, isDrum)
-      if (!KEYBOARD_GROUPS.has(group)) continue
-      const { hands, sources } = assignHandsRespectingManual(track.notes)
-      handsByRawIdx.set(rawIdx, hands)
-      sourcesByRawIdx.set(rawIdx, sources)
+      if (isDrum || track.notes.length === 0) return false
+      return KEYBOARD_GROUPS.has(getGMGroup(track.instrument?.number ?? 0, isDrum))
+    })
+    const tagged = new Map<any, Hand>()
+    for (const a of assignHandsByTrack(toTag.map(handTrackOf), { rhMaxFingers: payload.rhMaxFingers, lhMaxFingers: payload.lhMaxFingers }, isManualNote)) tagged.set(a.note, a.hand)
+    for (const rawIdx of toTag) {
+      const notes = midi.tracks[rawIdx].notes
+      handsByRawIdx.set(rawIdx, notes.map((n: any) => isManualNote(n) ? n.hand : tagged.get(n)!))
+      sourcesByRawIdx.set(rawIdx, notes.map((n: any) => isManualNote(n) ? 'manual' : 'computed'))
     }
 
     // ── Inject ORFEO_TRACK_NAME / ORFEO_TRACK_COLOR text meta-events for each
@@ -1057,7 +1490,8 @@ ipcMain.handle('editor:save', async (_e, payload: {
     ;(midi.header as any).meta = existingMeta.filter((m: any) =>
       !(typeof m.text === 'string' && (
         m.text.startsWith('ORFEO_TRACK_NAME:') || m.text.startsWith('ORFEO_TRACK_COLOR:') ||
-        m.text.startsWith('ORFEO_TRACK_VISIBLE:') || m.text.startsWith('ORFEO_TRACK_KEYBOARD:')
+        m.text.startsWith('ORFEO_TRACK_VISIBLE:') || m.text.startsWith('ORFEO_TRACK_KEYBOARD:') ||
+        m.text.startsWith('ORFEO_TRACK_MUTED:')
       ))
     )
     includedInOrder.forEach((rawIdx, outIdx) => {
@@ -1066,7 +1500,15 @@ ipcMain.handle('editor:save', async (_e, payload: {
       if (entry?.color) (midi.header as any).meta.push({ type: 'text', text: `ORFEO_TRACK_COLOR:${outIdx}:${entry.color}`, ticks: 0 })
       if (entry?.visible !== undefined) (midi.header as any).meta.push({ type: 'text', text: `ORFEO_TRACK_VISIBLE:${outIdx}:${entry.visible ? 1 : 0}`, ticks: 0 })
       if (entry?.showOnKeyboard !== undefined) (midi.header as any).meta.push({ type: 'text', text: `ORFEO_TRACK_KEYBOARD:${outIdx}:${entry.showOnKeyboard ? 1 : 0}`, ticks: 0 })
+      // Mute is kept, not a reason to leave a track out (removing = unticking Include)
+      if (entry?.muted !== undefined) (midi.header as any).meta.push({ type: 'text', text: `ORFEO_TRACK_MUTED:${outIdx}:${entry.muted ? 1 : 0}`, ticks: 0 })
     })
+
+    // A split here is Orfeo's guess at the hands: not ready to practise until
+    // someone checks and approves it (src/utils/handMetadata.ts, 3. 12.)
+    if (payload.handsUnchecked || payload.includedTracks.some(it => it.splitHand)) {
+      ;(midi.header as any).meta = setHandsUnchecked((midi.header as any).meta ?? [], true)
+    }
 
     // ── Inject hand-assignment export hint for every tagged track ─────────────
     // Homogeneous track (every note the same hand) → " (RH)"/" (LH)" name
@@ -1126,6 +1568,7 @@ ipcMain.handle('editor:save', async (_e, payload: {
     if (payload.mergeGroups.length > 0) editSummaryParts.push(`${payload.mergeGroups.length} track merge(s)`)
     const splitCount = payload.includedTracks.filter(t => t.splitHand).length
     if (splitCount > 0) editSummaryParts.push('hand split')
+    if (joined > 0) editSummaryParts.push('chopped notes joined')
     const renamedCount = payload.includedTracks.filter(t => t.name).length
     if (renamedCount > 0) editSummaryParts.push(`${renamedCount} track rename(s)`)
     if (payload.bpmRatio && payload.bpmRatio !== 1) editSummaryParts.push('tempo change')
@@ -1136,14 +1579,15 @@ ipcMain.handle('editor:save', async (_e, payload: {
       text: historyMetaText({ type: 'editor', timestamp: Date.now(), summary: editSummary }),
     })
 
-    const outBuf = Buffer.from(midi.toArray())
+    const outBuf = Buffer.from(midiBytes(midi))
     writeFileSync(outputPath, outBuf)
+    carryPracticeHistory(payload.filePath, outputPath)
 
     // ── Return file data so the renderer can reload inline ────────────────────
     const fileName = outputPath.split(/[\\/]/).pop() ?? outputPath
-    return { ok: true, message: `Saved: ${fileName}`, filePath: outputPath, fileName, base64: outBuf.toString('base64') }
+    return { ok: true, message: t`Saved: ${fileName}`, filePath: outputPath, fileName, base64: outBuf.toString('base64') }
   } catch (e: any) {
-    return { ok: false, message: e?.message ?? 'Save failed' }
+    return { ok: false, message: e?.message ?? t`Save failed` }
   }
 })
 
@@ -1156,8 +1600,8 @@ ipcMain.handle('mixer:save', async (_e, payload: {
   channels: { index: number; volume: number; pan: number; chorus: number; reverb: number }[]
 }) => {
   try {
-    if (!payload.filePath) return { ok: false, message: 'No source file loaded' }
-    const midi = new Midi(readFileSync(payload.filePath))
+    if (!payload.filePath) return { ok: false, message: t`No source file loaded` }
+    const midi = readMidi(readFileSync(payload.filePath))
 
     const noteTrackIndices: number[] = []
     midi.tracks.forEach((t, i) => { if (t.notes.length > 0) noteTrackIndices.push(i) })
@@ -1185,17 +1629,17 @@ ipcMain.handle('mixer:save', async (_e, payload: {
       }),
     })
 
-    const orfeoDir   = await getOrfeoOutputDir(payload.filePath)
-    const rawBase    = basename(payload.filePath).replace(/\.midi?$/i, '')
-    const outputPath = nextAvailableOrfeoPath(orfeoDir, rawBase)
+    // the Mixer never changes the music: the same edit file (saveOutputPath)
+    const outputPath = await saveOutputPath(payload.filePath, false)
 
-    const outBuf = Buffer.from(midi.toArray())
+    const outBuf = Buffer.from(midiBytes(midi))
     writeFileSync(outputPath, outBuf)
+    carryPracticeHistory(payload.filePath, outputPath)
 
     const fileName = outputPath.split(/[\\/]/).pop() ?? outputPath
-    return { ok: true, message: `Saved: ${fileName}`, filePath: outputPath, fileName, base64: outBuf.toString('base64') }
+    return { ok: true, message: t`Saved: ${fileName}`, filePath: outputPath, fileName, base64: outBuf.toString('base64') }
   } catch (e: any) {
-    return { ok: false, message: e?.message ?? 'Save failed' }
+    return { ok: false, message: e?.message ?? t`Save failed` }
   }
 })
 
@@ -1212,8 +1656,8 @@ ipcMain.handle('tempoKey:save', async (_e, payload: {
   finalKey?: { semitone: number; isMinor: boolean }
 }) => {
   try {
-    if (!payload.filePath) return { ok: false, message: 'No source file loaded' }
-    const midi = new Midi(readFileSync(payload.filePath))
+    if (!payload.filePath) return { ok: false, message: t`No source file loaded` }
+    const midi = readMidi(readFileSync(payload.filePath))
 
     if (payload.bpmRatio !== 1) {
       if (midi.header.tempos.length === 0) {
@@ -1256,17 +1700,17 @@ ipcMain.handle('tempoKey:save', async (_e, payload: {
       text: historyMetaText({ type: 'tempoKey', timestamp: Date.now(), summary: payload.summary }),
     })
 
-    const orfeoDir   = await getOrfeoOutputDir(payload.filePath)
-    const rawBase    = basename(payload.filePath).replace(/\.midi?$/i, '')
-    const outputPath = nextAvailableOrfeoPath(orfeoDir, rawBase)
+    // tempo or key saved into the song: a new version (saveOutputPath)
+    const outputPath = await saveOutputPath(payload.filePath, true)
 
-    const outBuf = Buffer.from(midi.toArray())
+    const outBuf = Buffer.from(midiBytes(midi))
     writeFileSync(outputPath, outBuf)
+    carryPracticeHistory(payload.filePath, outputPath)
 
     const fileName = outputPath.split(/[\\/]/).pop() ?? outputPath
-    return { ok: true, message: `Saved: ${fileName}`, filePath: outputPath, fileName, base64: outBuf.toString('base64') }
+    return { ok: true, message: t`Saved: ${fileName}`, filePath: outputPath, fileName, base64: outBuf.toString('base64') }
   } catch (e: any) {
-    return { ok: false, message: e?.message ?? 'Save failed' }
+    return { ok: false, message: e?.message ?? t`Save failed` }
   }
 })
 
@@ -1768,27 +2212,48 @@ ipcMain.handle('transcript:generate', async (_e, midiFilePath: string, noteNamin
 // mixer:save (no save-location dialog — a dialog whose defaultPath folder
 // doesn't exist yet can fall back to wherever the OS last had one open,
 // e.g. Downloads, silently writing the file to the wrong place). ────────────
-ipcMain.handle('noteEditor:save', async (_e, payload: { filePath: string; base64: string; summary?: string }) => {
+ipcMain.handle('noteEditor:save', async (_e, payload: {
+  filePath: string; base64: string; summary?: string; newVersion?: boolean
+  // Edit the lesson: tempo and key saved in the same version as the notes (7. 12.)
+  bpmRatio?: number; transposeSemitones?: number; finalKey?: { semitone: number; isMinor: boolean }
+}) => {
   try {
-    if (!payload.filePath) return { ok: false, message: 'No source file loaded' }
-    const orfeoDir   = await getOrfeoOutputDir(payload.filePath)
-    const rawBase    = basename(payload.filePath).replace(/\.midi?$/i, '')
-    const outputPath = nextAvailableOrfeoPath(orfeoDir, rawBase)
+    if (!payload.filePath) return { ok: false, message: t`No source file loaded` }
+    const tempoKey = (!!payload.bpmRatio && payload.bpmRatio !== 1) || !!payload.transposeSemitones
+    // notes, tempo or key changed: a new version; only hands assigned or confirmed: the same file
+    const outputPath = await saveOutputPath(payload.filePath, payload.newVersion !== false || tempoKey)
 
     // Renderer already serialized the edit buffer to bytes — parse it back
     // just to append the ORFEO_HISTORY meta-event, same convention as every
     // other save handler here.
-    const midi = new Midi(Buffer.from(payload.base64, 'base64'))
+    const midi = readMidi(Buffer.from(payload.base64, 'base64'))
+    // tempo and key the same way as tempoKey:save below
+    if (payload.bpmRatio && payload.bpmRatio !== 1) {
+      if (midi.header.tempos.length === 0) midi.header.tempos.push({ bpm: 120 * payload.bpmRatio, ticks: 0 } as any)
+      else for (const tp of midi.header.tempos) tp.bpm = tp.bpm * payload.bpmRatio
+    }
+    if (payload.transposeSemitones) {
+      for (const track of midi.tracks) {
+        if (track.channel === 9) continue
+        for (const note of track.notes) note.midi = Math.max(0, Math.min(127, note.midi + payload.transposeSemitones))
+      }
+    }
+    if (tempoKey && payload.finalKey) {
+      const meta = ((midi.header as any).meta ??= []) as any[]
+      for (let i = meta.length - 1; i >= 0; i--) if (typeof meta[i].text === 'string' && meta[i].text.startsWith('ORFEO_KEY:')) meta.splice(i, 1)
+      meta.push({ type: 'text', ticks: 0, text: `ORFEO_KEY:${payload.finalKey.semitone}:${payload.finalKey.isMinor ? 'minor' : 'major'}` })
+    }
     ;((midi.header as any).meta ??= []).push({
       type: 'text', ticks: 0,
       text: historyMetaText({ type: 'save', timestamp: Date.now(), summary: payload.summary ?? 'Saved' }),
     })
-    const buf = Buffer.from(midi.toArray())
+    const buf = Buffer.from(midiBytes(midi))
     writeFileSync(outputPath, buf)
+    carryPracticeHistory(payload.filePath, outputPath)
     const fileName = outputPath.split(/[\\/]/).pop() ?? ''
     return { ok: true, filePath: outputPath, fileName, base64: buf.toString('base64') }
   } catch (e: any) {
-    return { ok: false, message: e?.message ?? 'Save failed' }
+    return { ok: false, message: e?.message ?? t`Save failed` }
   }
 })
 
@@ -1814,12 +2279,13 @@ ipcMain.handle('window:setFullScreen', (_e, value: boolean) => {
 })
 
 // ── Auto-update — GitHub Releases as the update feed (see package.json's
-// build.publish). Only Windows gets real auto-update: that's the only
-// platform SquareBow actually builds, signs (nominally), and publishes
-// artifacts for via `npm run dist`. macOS/Linux builds are community-
-// contributed unofficial binaries — nobody controls their provenance or
-// update channel, so pointing electron-updater at the official GitHub feed
-// for them would be actively wrong (could offer an "update" that doesn't
+// build.publish). Only Windows gets real auto-update. macOS builds come
+// from the same release, but electron-updater can only replace a Mac app
+// signed with an Apple Developer ID, and they're only ad-hoc signed.
+// Linux builds are community-contributed unofficial binaries — nobody
+// controls their provenance or update channel, so pointing
+// electron-updater at the official GitHub feed for them would be actively
+// wrong (could offer an "update" that doesn't
 // match how that binary was built, or silently never fire since community
 // builds usually aren't uploaded as electron-updater-recognized artifacts
 // at all). Portable builds have no installer/uninstaller for
@@ -1839,7 +2305,8 @@ ipcMain.handle('window:setFullScreen', (_e, value: boolean) => {
 //   'manual' — portable build, macOS/Linux, and dev: no installer for
 //              electron-updater to act on, so the button just opens the
 //              download page on orfeo.cc (updated with every release).
-//              Nothing is ever downloaded or checked in-process.
+//              Nothing is ever downloaded in-process; one look at GitHub at
+//              launch lights a dot on the button (update:new-version).
 // The renderer asks for this ONCE on mount (update:info) and renders the
 // button's tooltip + click behavior from it — it never has to click and
 // wait to discover which mode it's in. ───────────────────────────────────
@@ -1863,10 +2330,10 @@ function sendUpdateStatus(payload: Record<string, unknown>) {
 // a single short sentence so the tooltip stays a tooltip, and treat a
 // missing-release as a soft "couldn't check" rather than a scary error. ────
 function summarizeUpdateError(err: unknown): { state: string; message: string } {
-  const raw = (err instanceof Error ? err.message : String(err ?? '')) || 'Update check failed'
+  const raw = (err instanceof Error ? err.message : String(err ?? '')) || t`Update check failed`
   const firstLine = raw.split('\n')[0].trim()
   if (/unable to find latest version|HttpError:\s*4(0[34]|06)|ENOTFOUND|net::ERR|getaddrinfo/i.test(raw)) {
-    return { state: 'error', message: "Couldn't reach the update server — try again later or check the Releases page." }
+    return { state: 'error', message: t`Couldn't reach the update server — try again later or check the Releases page.` }
   }
   return { state: 'error', message: firstLine.length > 160 ? firstLine.slice(0, 157) + '…' : firstLine }
 }
@@ -1889,6 +2356,49 @@ ipcMain.handle('update:check', () => {
   if (updateMode === 'manual') { void shell.openExternal(DOWNLOAD_URL); return }
   if (updateMode === 'store') { void shell.openExternal(STORE_PAGE_URL); return }
   autoUpdater.checkForUpdates().catch((err) => sendUpdateStatus(summarizeUpdateError(err)))
+})
+
+// Builds that can't update themselves still hear about a new release: the
+// update button blinks a dot and opens the download page. Silent when offline.
+// ORFEO_RELEASE_TEST=1.0.0 runs the real check in dev, pretending to be that version.
+const LATEST_RELEASE_URL = 'https://api.github.com/repos/Squarebow/Orfeo/releases/latest'
+const RELEASE_CHECK_TIMEOUT_MS = 10_000
+const releaseTest = app.isPackaged ? undefined : process.env.ORFEO_RELEASE_TEST
+
+// Asked by the renderer once it's listening, so a quick answer can't go missing
+// Language for the Open/Save windows and messages from this side of the app. The
+// PDF transcript stays English: its built-in fonts have no other scripts.
+const applyChoice = (choice: string) => {
+  let boot = null
+  try { boot = bootState(translationsDeps(), bundledTranslations as Snapshot, app.getLocale()) } catch { /* bundled words only */ }
+  const { code, catalog } = chooseStartup(choice, app.getLocale(), boot)
+  applyLanguage(code, catalog)
+}
+ipcMain.handle('language:set', (_e, code: string) => { savePrefs({ language: code }); applyChoice(code) })
+// Translations: Weblate numbers, language files in userData, start-up snapshot (sync, disk only)
+const translationsDeps = () => ({ fetch, dir: join(app.getPath('userData'), 'translations'), now: Date.now })
+ipcMain.on('i18n:boot', (event) => {
+  try { event.returnValue = bootState(translationsDeps(), bundledTranslations as Snapshot, app.getLocale()) }
+  catch (e) { console.error('i18n:boot failed', e); event.returnValue = { texts: 0, seenReady: [], downloaded: {}, stats: null, fetchedAt: null, remote: null, locale: app.getLocale() } }
+})
+// Dev Tools > Translations: pretend numbers, memory only; downloads go to a temporary folder while any are on
+let devTranslations: DevOverrides | null = null
+const devDeps = () => devDownloadDeps(translationsDeps(), devTranslations)
+ipcMain.handle('i18n:dev', (_e, o: DevOverrides) => { devTranslations = hasDevOverrides(o) ? o : null })
+ipcMain.handle('i18n:refresh', (_e, force?: boolean) => refresh(translationsDeps(), !!force, devTranslations))
+ipcMain.handle('i18n:download', (_e, code: string) => download(devDeps(), code))
+ipcMain.handle('i18n:remember-ready', (_e, codes: string[]) => { if (mayRemember(devTranslations)) rememberReady(translationsDeps(), codes) })
+
+ipcMain.handle('update:new-version', async (): Promise<string | null> => {
+  if (updateMode !== 'manual' || !(app.isPackaged || releaseTest)) return null
+  try {
+    const res = await fetch(LATEST_RELEASE_URL, {
+      headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'Orfeo' },
+      signal: AbortSignal.timeout(RELEASE_CHECK_TIMEOUT_MS),
+    })
+    if (!res.ok) return null
+    return newerRelease(releaseTest ?? app.getVersion(), await res.json() as any, downloadEnding(process.platform))
+  } catch { return null } // offline: try again next launch
 })
 
 ipcMain.handle('update:install', () => {
@@ -1953,12 +2463,108 @@ ipcMain.handle('note:snooze', () => saveNotePrefs({ snoozeUntil: Date.now() + NO
 // portable exe. Storing prefs and cache there lets the user copy the exe +
 // Orfeo-Data/ folder to any machine and keep their settings intact.
 // Must be called before app.whenReady() so getPrefsPath() sees the correct path.
-if (process.env.PORTABLE_EXECUTABLE_DIR) {
-  app.setPath('userData', join(process.env.PORTABLE_EXECUTABLE_DIR, 'Orfeo-Data'))
+// A fresh Orfeo (Dev Tools › Start fresh) uses its own folder first (freshLaunch.ts)
+const dataDir = dataHome(process.env)
+if (dataDir) app.setPath('userData', join(dataDir, 'Orfeo-Data'))
+
+// ── Open with Orfeo: a song double-clicked in the system ─────────────────────
+// Windows and Linux pass it on the command line; macOS sends open-file, which
+// can arrive before the window exists. One copy of Orfeo runs at a time, so a
+// second double click hands its song to the open window instead of starting
+// another app. The page asks for a song waiting from launch once it is ready
+// (openWith:take); after that, songs go straight to it.
+let pendingSong: string | null = null
+let rendererTakesSongs = false
+function openSong(filePath: string | null) {
+  if (!filePath || !existsSync(filePath)) return
+  if (mainWin && !mainWin.isDestroyed() && rendererTakesSongs) mainWin.webContents.send('app:open-file', filePath)
+  else pendingSong = filePath
 }
+function bringWindowForward() {
+  if (!mainWin || mainWin.isDestroyed()) return
+  if (mainWin.isMinimized()) mainWin.restore()
+  mainWin.focus()
+}
+// The lock lives in the settings folder: a portable copy or a test copy with its own
+// folder runs beside the installed app. npm run dev shares the installed app's folder,
+// so it skips the lock rather than closing itself.
+const isOnlyCopy = !app.isPackaged || app.requestSingleInstanceLock()
+if (!isOnlyCopy) {
+  app.quit()
+} else {
+  app.on('second-instance', (_e, argv, workingDirectory) => {
+    bringWindowForward()
+    openSong(fileFromArgs(argv, workingDirectory))
+  })
+  openSong(fileFromArgs(process.argv, process.cwd()))
+}
+app.on('open-file', (e, filePath) => {
+  e.preventDefault()
+  bringWindowForward()
+  openSong(filePath)
+})
+ipcMain.handle('openWith:take', () => {
+  rendererTakesSongs = true
+  const song = pendingSong
+  pendingSong = null
+  return song
+})
+// Dev mode: open a file exactly as if the system had sent it
+// The trained hand model, always on (6. 12.): the hands a save works out here
+// come from it too (handModelReader.ts). The renderer still says so at start.
+setHandModelOn(true)
+ipcMain.handle('hands:model', (_e, on: boolean) => { setHandModelOn(!!on); if (on) loadHandReads() })
+
+// The model's readings, kept between sessions (practice/handPrescan.ts reads
+// the library ahead in the background). This process keeps them too, so the
+// hands a save works out come from them. One JSON file beside the settings.
+const handReadsPath = () => join(app.getPath('userData'), 'hand-reads.json')
+const HAND_READS_DONE_MAX = 20000
+let handReadsDone: string[] = []
+let handReadsLoaded = false
+let handReadsTimer: ReturnType<typeof setTimeout> | null = null
+function loadHandReads(): void {
+  if (handReadsLoaded) return
+  handReadsLoaded = true
+  try {
+    const f = JSON.parse(readFileSync(handReadsPath(), 'utf-8'))
+    if (f?.version === 1) { addReadings(f.readings ?? []); handReadsDone = f.done ?? [] }
+  } catch { /* none yet, or unreadable: start empty */ }
+}
+function saveHandReadsSoon(): void {
+  if (handReadsTimer) clearTimeout(handReadsTimer)
+  handReadsTimer = setTimeout(() => {
+    handReadsTimer = null
+    void writeFile(handReadsPath(), JSON.stringify({ version: 1, readings: allReadings(), done: handReadsDone.slice(-HAND_READS_DONE_MAX) }), 'utf-8').catch(() => {})
+  }, 2000)
+}
+ipcMain.handle('handReads:load', () => { loadHandReads(); return { readings: allReadings(), done: handReadsDone } })
+ipcMain.handle('handReads:add', (_e, readings: StoredReadings, done: string[]) => {
+  if (resetting) return
+  loadHandReads()
+  addReadings(readings)
+  handReadsDone.push(...done)
+  saveHandReadsSoon()
+})
+ipcMain.handle('handReads:forget', async () => {
+  forgetReadings(); handReadsDone = []
+  try { await writeFile(handReadsPath(), JSON.stringify({ version: 1, readings: [], done: [] }), 'utf-8') } catch { /* nothing kept */ }
+})
+
+ipcMain.handle('openWith:simulate', (_e, filePath: string) => {
+  bringWindowForward()
+  openSong(filePath)
+})
 
 // ── Launch: copy demo files on first run, then open main window ───────────────
 app.whenReady().then(async () => {
+  if (!isOnlyCopy) return // the open copy got the song; this one is quitting
+  // A first start (no settings file yet) marks both tours as still to show. A copy
+  // updated from an earlier version has settings but no mark, and the page counts
+  // that as already seen (src/utils/tours.ts), so existing users never get them.
+  if (!existsSync(getPrefsPath())) savePrefs({ tours: { firstLaunch: false, firstSong: false } })
+  // after ready: the computer's language isn't known before it
+  applyChoice(loadPrefs().language ?? defaultChoice())
   try { await ensureDemoFolder() } catch (e) { console.error('[Orfeo] ensureDemoFolder failed:', e) }
   // ── No default menu — this app has its own custom title bar and no menu
   // bar is ever shown, but Electron's built-in default menu (auto-created
@@ -1967,8 +2573,12 @@ app.whenReady().then(async () => {
   // Ctrl+0 via Chromium's own zoomLevel. Left alone, that's a second,
   // uncoordinated zoom mechanism fighting the one built below (no step
   // list, no cap, no persistence, no DPR coordination with the piano-roll
-  // fix). Nulling it out guarantees there's exactly one zoom path. ────────
-  Menu.setApplicationMenu(null)
+  // fix). Nulling it out guarantees there's exactly one zoom path. macOS
+  // always shows a menu bar, and Quit and copy/paste in text fields live in
+  // it, so there it gets the app, Edit and Window menus — still no View. ──
+  Menu.setApplicationMenu(process.platform === 'darwin'
+    ? Menu.buildFromTemplate([{ role: 'appMenu' }, { role: 'editMenu' }, { role: 'windowMenu' }])
+    : null)
   createWindow()
   if (updateMode === 'auto') {
     // Delayed so it doesn't compete with the app's own startup work; silent
@@ -1976,4 +2586,5 @@ app.whenReady().then(async () => {
     setTimeout(() => { autoUpdater.checkForUpdates().catch(() => {}) }, 5000)
   }
 })
-app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit() })
+// One window: closing it quits, on macOS too — nothing would reopen it from the Dock
+app.on('window-all-closed', () => app.quit())

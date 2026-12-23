@@ -1,11 +1,14 @@
 import { useState, useRef, useLayoutEffect, useEffect, useCallback } from 'react'
 import { Eye, GripVertical } from 'lucide-react'
 import { useStore } from '../../store'
+import { trackColorAsDrawn } from '../../utils/handColors'
+import { handHex } from '../../utils/handPalette'
 import { t } from '../../utils/i18n'
+import { trackLabel } from '../../utils/trackLabel'
 import { useDevicePixelRatio } from '../../hooks/useDevicePixelRatio'
 import MixerKnob from './MixerKnob'
 import PianoKeysIcon from '../PianoKeysIcon'
-import Tooltip, { TooltipBox } from '../Tooltip'
+import Tooltip, { TooltipBox, useHoverGuard } from '../Tooltip'
 import { MarqueeText } from '../MarqueeText'
 import {
   setChannelChorus,
@@ -73,6 +76,7 @@ function IBtn({ children, onClick, active, title, description, activeColor = 'va
 }) {
   const ref = useRef<HTMLButtonElement>(null)
   const [hover, setHover] = useState(false)
+  useHoverGuard(ref, hover, setHover)  // the Mixer closes under the pointer
   return (
     <button
       ref={ref}
@@ -161,12 +165,16 @@ export default function ChannelStrip({ trackIndex, locked, isDragging, onDragSta
   }, [])
 
   // ── Derived display data ──────────────────────────────────────────────────
-  const trackName   = track?.trackName ?? track?.gmName ?? (parsedTrack as any)?.name ?? ''
+  const trackName   = trackLabel(track) ?? (parsedTrack as any)?.name ?? ''
   // Fallback color for tracks with no assigned color — also feeds the Canvas VU-meter
   // fillStyle below, and Canvas 2D can't resolve a var() string, so fallbackColorRef
   // resolves var(--track-color-fallback) from index.css once on mount (see below);
   // '#808080' here only covers the sliver of first render before that effect runs.
-  const trackColor  = (track as any)?.color   ?? (parsedTrack as any)?.color   ?? fallbackColorRef.current
+  const ownColor    = (track as any)?.color   ?? (parsedTrack as any)?.color   ?? fallbackColorRef.current
+  // a hand's own track in its hand's colour, as on the piano roll (the meter's canvas needs the plain hex)
+  const trackColor  = trackColorAsDrawn(ownColor, parsedTrack?.notes)
+  const { lh, rh }  = handHex()
+  const meterColor  = trackColorAsDrawn(ownColor, parsedTrack?.notes, { lh, rh })
   // MIDI channel from the file (0-based) — NOT the same as trackIndex
   const midiChannel = (parsedTrack as any)?.channel ?? 0
 
@@ -192,11 +200,11 @@ export default function ChannelStrip({ trackIndex, locked, isDragging, onDragSta
   // ── VU meter — refs avoid re-renders in the rAF loop ─────────────────────
   const vuRef    = useRef<HTMLCanvasElement>(null)
   const vuLevel  = useRef(0)
-  const colorRef = useRef(trackColor)
+  const colorRef = useRef(meterColor)
   const rafRef   = useRef(0)
 
   // ── Keep colorRef current so rAF closure always sees the latest track color ─
-  useEffect(() => { colorRef.current = trackColor }, [trackColor])
+  useEffect(() => { colorRef.current = meterColor }, [meterColor])
 
   // ── VU+Fader section height — measured via ResizeObserver ─────────────────
   const sectionRef = useRef<HTMLDivElement>(null)
@@ -335,7 +343,7 @@ export default function ChannelStrip({ trackIndex, locked, isDragging, onDragSta
           />
         </div>
         {!locked && (
-          <Tooltip title="Reorder" description="Drag this strip left/right to change its position in the Mixer">
+          <Tooltip title={t`Reorder`} description={t`Drag this strip left/right to change its position in the Mixer`}>
           <button
             draggable
             onMouseDown={(e) => e.stopPropagation()}
@@ -362,9 +370,9 @@ export default function ChannelStrip({ trackIndex, locked, isDragging, onDragSta
         <MixerKnob
           value={chorus} onChange={handleChorus}
           accentColor="var(--knob-chorus)" size={52}
-          disabled={knobsDisabled} label="Chorus" labelOffset={-10}
-          title="Chorus" description="Thickens the tone"
-          disabledHint="Switch to the Studio or Native engine to use Chorus."
+          disabled={knobsDisabled} label={'Chorus'} labelOffset={-10}
+          title={'Chorus'} description={t`Thickens the tone`}
+          disabledHint={t`Switch to the Studio or Native engine to use Chorus.`}
         />
       </div>
 
@@ -377,9 +385,9 @@ export default function ChannelStrip({ trackIndex, locked, isDragging, onDragSta
         <MixerKnob
           value={reverb} onChange={handleReverb}
           accentColor="var(--knob-reverb)" size={52}
-          disabled={knobsDisabled} label="Reverb" labelOffset={-10}
-          title="Reverb" description="Adds room/space ambience"
-          disabledHint="Switch to the Studio or Native engine to use Reverb."
+          disabled={knobsDisabled} label={'Reverb'} labelOffset={-10}
+          title={'Reverb'} description={t`Adds room/space ambience`}
+          disabledHint={t`Switch to the Studio or Native engine to use Reverb.`}
         />
       </div>
 
@@ -398,9 +406,9 @@ export default function ChannelStrip({ trackIndex, locked, isDragging, onDragSta
         <MixerKnob
           value={pan} onChange={handlePan}
           accentColor="var(--text-amber)" size={52}
-          disabled={knobsDisabled} bipolar label="Pan"
-          title="Pan" description="Left/right position in the stereo field"
-          disabledHint="Switch to the Studio or Native engine to use Pan."
+          disabled={knobsDisabled} bipolar label={t`Pan`}
+          title={t`Pan`} description={t`Left/right position in the stereo field`}
+          disabledHint={t`Switch to the Studio or Native engine to use Pan.`}
         />
         <span style={{
           fontSize: 9, fontFamily: 'var(--font-mono)', letterSpacing: '0.06em',
@@ -429,7 +437,7 @@ export default function ChannelStrip({ trackIndex, locked, isDragging, onDragSta
       }}>
         <IBtn
           onClick={() => useStore.getState().setTrackMuted(trackIndex, !muted)}
-          active={muted} title={muted ? 'Unmute' : 'Mute'}
+          active={muted} title={muted ? t`Unmute` : t`Mute`}
           description={muted ? t`Unmute audio` : t`Mute audio`}
           activeColor="var(--status-error)"
         >
@@ -437,24 +445,24 @@ export default function ChannelStrip({ trackIndex, locked, isDragging, onDragSta
         </IBtn>
         <IBtn
           onClick={() => updateTrack(trackIndex, { solo: !solo })}
-          active={solo} title={solo ? 'Unsolo' : 'Solo'}
-          description={solo ? 'Unsolo track' : 'Solo track'}
+          active={solo} title={solo ? t`Unsolo` : t`Solo`}
+          description={solo ? t`Unsolo track` : t`Solo track`}
           activeColor="var(--text-amber)"
         >
           <span style={{ fontSize: 14, fontWeight: 700, fontFamily: 'var(--font-mono)', lineHeight: 1 }}>S</span>
         </IBtn>
         <IBtn
           onClick={() => updateTrack(trackIndex, { visible: !visible })}
-          active={true} title={visible ? 'Hide in roll' : 'Show in roll'}
-          description={visible ? 'Hide notes on the Piano Roll' : 'Show notes on the Piano Roll'}
+          active={true} title={visible ? t`Hide in roll` : t`Show in roll`}
+          description={visible ? t`Hide notes on the Piano Roll` : t`Show notes on the Piano Roll`}
           activeColor={visible ? 'var(--status-success-text)' : 'var(--status-error-hover)'}
         >
           {visible ? <Eye size={14} /> : <EyeClosed size={14} />}
         </IBtn>
         <IBtn
           onClick={() => updateTrack(trackIndex, { showOnKeyboard: !showOnKeyboard })}
-          active={showOnKeyboard} title={showOnKeyboard ? 'Lit on keyboard' : 'Not lit on keyboard'}
-          description={showOnKeyboard ? 'Notes light up on keyboard' : 'Notes won’t light up on the keyboard'}
+          active={showOnKeyboard} title={showOnKeyboard ? t`Lit on keyboard` : t`Not lit on keyboard`}
+          description={showOnKeyboard ? t`Notes light up on keyboard` : t`Notes won’t light up on the keyboard`}
           activeColor="var(--text-amber)"
         >
           <PianoKeysIcon />
@@ -543,7 +551,7 @@ export default function ChannelStrip({ trackIndex, locked, isDragging, onDragSta
             onMouseDown={handleFaderMouseDown}
             tabIndex={muted ? -1 : 0}
             role="slider"
-            aria-label="Channel volume"
+            aria-label={t`Channel volume`}
             aria-valuemin={0}
             aria-valuemax={1}
             aria-valuenow={volume}
@@ -619,7 +627,7 @@ export default function ChannelStrip({ trackIndex, locked, isDragging, onDragSta
             fontSize: 10, fontFamily: 'var(--font-mono)', letterSpacing: '0.1em',
             textTransform: 'uppercase', color: 'var(--text-dimmest)',
           }}>
-            Vol
+            {t`Vol`}
           </span>
         </div>
       </div>
@@ -637,7 +645,7 @@ export default function ChannelStrip({ trackIndex, locked, isDragging, onDragSta
           overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
           maxWidth: '100%', textAlign: 'center',
         }}>
-          Track {trackIndex + 1}
+          {t`Track`} {trackIndex + 1}
         </span>
       </div>
     </div>

@@ -10,12 +10,14 @@ import { useEffect } from 'react'
 import type { WorkletSynthesizer } from 'spessasynth_lib'
 import { useStore } from '../store'
 import { pushHitEffect, amberHex } from '../utils/hitEffectQueue'
-import { isHomogeneousHandTrack, resolveHandAwareColor } from '../utils/handColors'
+import { isHomogeneousHandTrack } from '../utils/handColors'
+import { liveHandColor } from '../audio/liveHandColor'
 import { NES } from '../utils/noteEditorState'
 import { programTimeline, programAt } from '../audio/programTimeline'
 import { volumeAt, expressionAt, valueAt, volumeRatio } from '../audio/songVolume'
 import { useMidiSettings, latencyOffsetSec, midiPrefsReady } from '../store/midiSettings'
 import { isShown } from '../utils/trackShown'
+import { t } from '../utils/i18n'
 
 // ── Live edit-buffer awareness — mirrors useAudioEngine.ts's activeMidiData().
 // Gated on NES.dirty, not just NES.editMidi being non-null — the edit buffer
@@ -56,10 +58,10 @@ export const SAMPLES_BOOST = 3.0
 // actually caps that, not just lowering these numbers. ─────────────────────
 interface CompPreset { threshold: number; ratio: number; attack: number; knee: number; makeupDb: number; label: string }
 export const COMPRESSOR_PRESETS: CompPreset[] = [
-  { label: 'Safety',  threshold: -1,  ratio: 2,  attack: 0.010, knee: 10, makeupDb: 0.5 },
-  { label: 'Gentle',  threshold: -6,  ratio: 4,  attack: 0.008, knee: 8,  makeupDb: 1.5 },
-  { label: 'Medium',  threshold: -12, ratio: 8,  attack: 0.005, knee: 6,  makeupDb: 3 },
-  { label: 'Firm',    threshold: -18, ratio: 14, attack: 0.003, knee: 3,  makeupDb: 4.5 },
+  { label: t`Safety`,  threshold: -1,  ratio: 2,  attack: 0.010, knee: 10, makeupDb: 0.5 },
+  { label: t`Gentle`,  threshold: -6,  ratio: 4,  attack: 0.008, knee: 8,  makeupDb: 1.5 },
+  { label: t`Medium`,  threshold: -12, ratio: 8,  attack: 0.005, knee: 6,  makeupDb: 3 },
+  { label: t`Firm`,    threshold: -18, ratio: 14, attack: 0.003, knee: 3,  makeupDb: 4.5 },
   { label: 'Limiter', threshold: -24, ratio: 20, attack: 0.003, knee: 0,  makeupDb: 6 },
 ]
 export const COMPRESSOR_RELEASE = 0.25
@@ -310,8 +312,6 @@ let _epochRatio = 1
 let _epochTranspose = 0
 let _epochHitEffectScope: ReturnType<typeof useStore.getState>['hitEffectScope'] = 'keyboard'
 let _epochHasSolo = false
-let _epochPerformanceMode = false
-let _epochShowHandLabels = false
 let _epochStartPerf = 0     // performance.now() when this scheduling run began
 let _epochStartFileSec = 0  // file-native seconds at that same moment
 // trackIndex -> next index into that track's notes/sustainEvents to consider.
@@ -632,7 +632,7 @@ function buildSamplesPlayer(startSec: number) {
   clearSchedule(); clearAllKeys()
   applyChannelVolumes()
 
-  const { tracks, bpm, originalBpm, detectedKey, hitEffectScope, showHandLabels, handLabelMode, noteEditorActive } = useStore.getState()
+  const { tracks, bpm, originalBpm, detectedKey, hitEffectScope } = useStore.getState()
   const midiData = activeMidiData()
   if (!midiData) return
 
@@ -641,10 +641,6 @@ function buildSamplesPlayer(startSec: number) {
   _epochTranspose = detectedKey?.transpose ?? 0
   _epochRatio = bpm / originalBpm
   _epochHasSolo = tracks.some(t => t.solo)
-  _epochPerformanceMode = handLabelMode === 'performance'
-  // Note Editor's own Hand toggle governs key-light coloring while editing —
-  // same split as the piano roll, see useAudioEngine.ts's identical fix.
-  _epochShowHandLabels = showHandLabels || (noteEditorActive && NES.reassignHandsMode)
   _epochHitEffectScope = hitEffectScope
   _epochStartPerf = performance.now()
   ;(window as any).__orfeoEngineStartedAt = _epochStartPerf
@@ -673,7 +669,7 @@ function buildSamplesPlayer(startSec: number) {
   _programSwitches.sort((a, b) => a.time - b.time)
   for (const track of midiData.tracks) {
     const ts = tracks.find(t => t.index === track.index)
-    if (!ts || ts.muted || (_epochHasSolo && !ts.solo)) continue
+    if (!ts || (ts.muted && !ts.practicePart) || (_epochHasSolo && !ts.solo)) continue
     _homogeneousCache.set(track.index, isHomogeneousHandTrack(track.notes))
 
     // ── note.time and startSec are both in the file's OWN timeline (real
@@ -735,8 +731,10 @@ function refillSchedule() {
   for (const track of _epochMidiData.tracks) {
     const ts = _epochTracks.find(t => t.index === track.index)
     // a track you hear; whether it lights the keyboard is what the roll shows
-    // (trackShown.ts, below) — a hidden track plays along without lighting
-    if (!ts || ts.muted || (_epochHasSolo && !ts.solo)) continue
+    // (trackShown.ts, below) — a hidden track plays along without lighting.
+    // Practice mode: your part is silent but still lights the keys.
+    if (!ts || (ts.muted && !ts.practicePart) || (_epochHasSolo && !ts.solo)) continue
+    const audible = !ts.muted
     const defaultColor = ts.color ?? amberHex()
     const homogeneousTrack = _homogeneousCache.get(track.index) ?? false
     const ch = track.channel
@@ -748,9 +746,8 @@ function refillSchedule() {
       const delay = Math.max(0, (note.time - nowFileSec()) / _epochRatio * 1000)
       const durMs = Math.max(note.duration / _epochRatio * 1000, 40)
       const midiNum = note.midi + _epochTranspose
-      const color = resolveHandAwareColor(note, defaultColor, { homogeneousTrack, showHandLabels: _epochShowHandLabels, performanceMode: _epochPerformanceMode })
 
-      _schedule.push(setTimeout(() => {
+      if (audible) _schedule.push(setTimeout(() => {
         if (!_synth) return
         try {
           _synth.noteOn(ch, midiNum, Math.round(note.velocity * 127))
@@ -772,6 +769,7 @@ function refillSchedule() {
       // visible on the piano roll; "all tracks" hit-effect scope likewise
       // still requires visibility. ─────────────────────────────────────────
       const vt = setTimeout(() => {
+        const color = liveHandColor(note, defaultColor, homogeneousTrack)
         if (ts.showOnKeyboard && isShown(ts, _epochHasSolo)) lightKey(midiNum, color, Math.min(durMs + 30, 2500))
         else if (_epochHitEffectScope === 'all' && isShown(ts, _epochHasSolo)) pushHitEffect(midiNum, color)
       }, delay + getOutputLatencySec() * 1000)

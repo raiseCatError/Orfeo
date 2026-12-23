@@ -1,15 +1,23 @@
 import { buildFileGrid } from './beatGridBuild'
+import { arrangedIn } from '../practice/arrangedMark'
+import { keyFromBroken } from './midiBytes'
 import { Midi } from '@tonejs/midi'
 import type { ParsedMidi, ParsedTrack, ParsedNote } from '../types'
 import { getGMName, getGMGroup } from './gmInstruments'
-import { restoreHandTagsFromHints } from './handMetadata'
-import { assignHands } from './handAssignment'
+import { n } from '../i18n/mark'
+import { restoreHandTagsFromHints, handsUncheckedIn, handsApprovedIn } from './handMetadata'
+import { restoreFingers } from './fingering'
+import { assignHandsByTrack } from './handAssignment'
+import { stavePairsOf } from './trackChordRole'
 import { useStore } from '../store'
 import { HAND_ASSIGN_GROUPS } from './keyboardGroups'
 import { SEMITONE_TO_KEY_NAME } from './keyDetection'
 import { distinctTrackColor, pianoFamilyColor } from './colors'
+import { drumHoldLength, songEnd } from './drumHold'
 
-export function parseMidiBuffer(buffer: ArrayBuffer, fileName: string, filePath = ''): ParsedMidi {
+/** `handOptions`: the hand reading's settings (otherwise the player's, from
+ *  the store; the background reader passes them, having no store of its own) */
+export function parseMidiBuffer(buffer: ArrayBuffer, fileName: string, filePath = '', handOptions?: { rhMaxFingers?: number; lhMaxFingers?: number }): ParsedMidi {
   // FUTURE: KAR lyric events (meta type 0x05 = lyrics, 0x01 = text) could
   // be extracted here for a karaoke display overlay. Not in scope currently.
   // @tonejs/midi v2.x handles these silently via the underlying midi-file parser.
@@ -52,12 +60,15 @@ export function parseMidiBuffer(buffer: ArrayBuffer, fileName: string, filePath 
     if (!keySignature) {
       const ks = (midi.header as any).keySignatures
       if (ks && ks.length > 0) {
-        keySignature = { key: ks[0].key ?? 0, scale: ks[0].scale ?? 'major' }
+        // a version saved before 5. 12. 2026 carries its key written wrong (utils/midiBytes.ts)
+        keySignature = ks[0].key != null ? { key: ks[0].key, scale: ks[0].scale ?? 'major' } : keyFromBroken(new Uint8Array(buffer)) ?? { key: 0, scale: ks[0].scale ?? 'major' }
       }
     }
   } catch {}
 
   const tracks: ParsedTrack[] = []
+  // each parsed track's name as written in the file ('' when none), for hand pairing
+  const fileTrackNames = new Map<number, string>()
   let pianoFamilyIndex = 0
 
   // ── A channel's mix belongs to the channel, not to one track: MIDI files often
@@ -92,7 +103,7 @@ export function parseMidiBuffer(buffer: ArrayBuffer, fileName: string, filePath 
     if (track.notes.length === 0) return
     const isDrum = track.channel === 9
     const program = isDrum ? -1 : (track.instrument?.number ?? 0)
-    const gmName = isDrum ? 'Standard Drum Kit' : getGMName(program)
+    const gmName = isDrum ? n('Standard Drum Kit') : getGMName(program)
     const group = getGMGroup(program, isDrum)
     // HAND_ASSIGN_GROUPS (piano+organ), not the broader KEYBOARD_GROUPS —
     // a chromatic-percussion track (vibraphone etc, see keyboardGroups.ts)
@@ -110,7 +121,8 @@ export function parseMidiBuffer(buffer: ArrayBuffer, fileName: string, filePath 
     const notes: ParsedNote[] = track.notes.map(n => ({
       midi: n.midi,
       time: n.time,
-      duration: n.duration,
+      // a drum hit held far past the music no longer stretches the song (drumHold.ts)
+      duration: isDrum ? drumHoldLength(n.duration) : n.duration,
       velocity: n.velocity,
       trackIndex: tracks.length,
     }))
@@ -135,7 +147,8 @@ export function parseMidiBuffer(buffer: ArrayBuffer, fileName: string, filePath 
 
     const parsedTrack: any = {
       index: tracks.length,
-      name: track.name || gmName,
+      // score exports often end a name with an invisible character ("Piano\0"): never shown
+      name: cleanName(track.name) || gmName,
       gmName,
       program,
       group,
@@ -153,18 +166,13 @@ export function parseMidiBuffer(buffer: ArrayBuffer, fileName: string, filePath 
       expressionEvents: channelEvents(11),
     }
 
+    fileTrackNames.set(parsedTrack.index, cleanName(track.name))
     tracks.push(parsedTrack)
   })
 
-  let duration = midi.duration
-  if (duration <= 0) {
-    for (const t of tracks) {
-      for (const n of t.notes) {
-        const end = n.time + n.duration
-        if (end > duration) duration = end
-      }
-    }
-  }
+  // the end of the last note, as the file library counts it, but with drum hits
+  // counted at their sounding length (drumHold.ts)
+  const duration = songEnd(tracks)
 
   // ── Beat + bar grid honouring the FULL tempo map AND every time-signature
   // change — single source of truth for PianoRoll/TopBar/LoopRegionStrip's
@@ -209,17 +217,20 @@ export function parseMidiBuffer(buffer: ArrayBuffer, fileName: string, filePath 
   }
 
   // ── Restore Orfeo persisted roll-visibility / keyboard-lit flags ────────────
-  // Format: ORFEO_TRACK_VISIBLE:N:0/1 and ORFEO_TRACK_KEYBOARD:N:0/1 — same
+  // Format: ORFEO_TRACK_VISIBLE:N:0/1, ORFEO_TRACK_KEYBOARD:N:0/1 and
+  // ORFEO_TRACK_MUTED:N:0/1 — same
   // convention as ORFEO_TRACK_NAME/COLOR. Only the Playback Editor's Save
   // writes these; the TrackPanel's per-track icons are session-only and never
   // touch the file (see MidiEditor.tsx / electron/main.ts editor:save).
   const orfeoTrackVisible: Record<number, boolean> = {}
   const orfeoTrackKeyboard: Record<number, boolean> = {}
+  const orfeoTrackMuted: Record<number, boolean> = {}
   for (const meta of (midi.header as any).meta ?? []) {
     if (typeof meta.text !== 'string') continue
     for (const [prefix, target] of [
       ['ORFEO_TRACK_VISIBLE:', orfeoTrackVisible],
       ['ORFEO_TRACK_KEYBOARD:', orfeoTrackKeyboard],
+      ['ORFEO_TRACK_MUTED:', orfeoTrackMuted],
     ] as const) {
       if (!meta.text.startsWith(prefix)) continue
       const rest = meta.text.slice(prefix.length)
@@ -238,24 +249,44 @@ export function parseMidiBuffer(buffer: ArrayBuffer, fileName: string, filePath 
   // assignment engine still needs to run — that happens where the split/
   // color/merge UI actually calls it, not here in the parser.
   const handTagsRestored = restoreHandTagsFromHints(tracks, (midi.header as any).meta ?? [])
+  // the player's fingering, kept in the file like the hands
+  restoreFingers(tracks, (midi.header as any).meta ?? [])
 
   // ── Tag whatever a hint didn't already cover — same engine as split/merge ──
   // Every keyboard-group track's notes end up carrying a `hand` tag by the
   // time this function returns, either restored above or freshly computed
   // here. This is what lets the keyboard's L/R indicator just read the tag
   // instead of inferring it live every frame (see handBoundaries.ts).
-  const kbNotesNeedingAssignment = tracks
-    .filter(t => HAND_ASSIGN_GROUPS.has(t.group) && !t.isDrum)
-    // group stamped per-note (mutates in place, keeps identity) so
-    // tryFastPath() can tell "two halves of one split piano" apart from
-    // "a piano track and an unrelated organ track" — see handAssignment.ts.
-    .flatMap(t => t.notes.map(n => Object.assign(n, { group: t.group })))
-    .filter(n => n.hand === undefined)
-  if (kbNotesNeedingAssignment.length > 0) {
-    const { rhMaxFingers, lhMaxFingers } = useStore.getState()
-    const { assignments } = assignHands(kbNotesNeedingAssignment, { rhMaxFingers, lhMaxFingers })
+  // Instrument by instrument, never pooled: a piano's two staves give its
+  // hands directly, every other keyboard track (an organ, a chord-symbol
+  // track) gets its own. Pairing reads the names written in the file, not
+  // the display fallback or Orfeo's own renames.
+  const kbTracks = tracks.filter(t => HAND_ASSIGN_GROUPS.has(t.group) && !t.isDrum)
+  if (kbTracks.some(t => t.notes.some(n => n.hand === undefined))) {
+    const { rhMaxFingers, lhMaxFingers } = handOptions ?? useStore.getState()
+    const assignments = assignHandsByTrack(
+      kbTracks.map(t => ({ name: fileTrackNames.get(t.index) ?? '', channel: t.channel ?? -1, group: t.group, notes: t.notes })),
+      { rhMaxFingers, lhMaxFingers },
+      n => n.hand !== undefined,
+    )
     for (const a of assignments) { a.note.hand = a.hand; a.note.handConfidence = a.confidence }
   }
+  // The two hand colours go by the hand each piano track plays, not by track
+  // order: a score usually writes the upper staff first, and it came out in
+  // the left hand's colour with the lower staff in the right's (25. 11., the user)
+  {
+    const [first, second] = kbTracks
+    const lh = pianoFamilyColor(0), rh = pianoFamilyColor(1)
+    if (first && second && first.color === lh && second.color === rh) {
+      const rightShare = (t: ParsedTrack) => t.notes.filter(n => n.hand === 'R').length / Math.max(1, t.notes.length)
+      const avg = (t: ParsedTrack) => t.notes.reduce((a, n) => a + n.midi, 0) / Math.max(1, t.notes.length)
+      const firstIsRight = rightShare(first) !== rightShare(second) ? rightShare(first) > rightShare(second) : avg(first) > avg(second)
+      if (firstIsRight) { first.color = rh; second.color = lh }
+    }
+  }
+  // The same staves, for the chord reading: a two-staff piano is one
+  // instrument there too (trackChordRole.ts)
+  const stavePairs = stavePairsOf(tracks.map(t => ({ ...t, name: fileTrackNames.get(t.index) ?? '', channel: t.channel ?? -1 })))
 
   const result: any = {
     fileName,
@@ -268,6 +299,10 @@ export function parseMidiBuffer(buffer: ArrayBuffer, fileName: string, filePath 
     _raw: buffer,
     _keySignature: keySignature,
     _filePath: filePath,
+    _stavePairs: stavePairs,
+    _handsUnchecked: handsUncheckedIn((midi.header as any).meta ?? []),
+    _arranged: arrangedIn((midi.header as any).meta) ?? undefined,
+    _handsApproved: handsApprovedIn((midi.header as any).meta ?? [], filePath || fileName, tracks.filter(t => t.notes.length).map(t => t.name ?? '')),
     _rawMidiTracks: midi.tracks,
     _tempoMap: tempoMap,
     _timeSigMap: timeSigMap,
@@ -278,10 +313,19 @@ export function parseMidiBuffer(buffer: ArrayBuffer, fileName: string, filePath 
     _orfeoTrackColors: Object.keys(orfeoTrackColors).length > 0 ? orfeoTrackColors : undefined,
     _orfeoTrackVisible: Object.keys(orfeoTrackVisible).length > 0 ? orfeoTrackVisible : undefined,
     _orfeoTrackKeyboard: Object.keys(orfeoTrackKeyboard).length > 0 ? orfeoTrackKeyboard : undefined,
+    _orfeoTrackMuted: Object.keys(orfeoTrackMuted).length > 0 ? orfeoTrackMuted : undefined,
     _handTagsRestored: handTagsRestored,
+    // where a converted file came from (foreignFormatImport.ts writes
+    // ORFEO_SOURCE:guitarpro …; saves keep it): 'guitarpro', 'musicxml', 'capella'
+    _source: (((midi.header as any).meta ?? []) as { text?: string }[]).find(m => typeof m.text === 'string' && m.text.startsWith('ORFEO_SOURCE:'))?.text?.slice('ORFEO_SOURCE:'.length),
   }
 
   return result
+}
+
+/** A track name without control characters (score exports pad names with NUL), trimmed */
+export function cleanName(name: string | undefined): string {
+  return (name ?? '').replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim()
 }
 
 export function formatTime(seconds: number): string {
@@ -312,13 +356,17 @@ export interface SoundingNote {
   trackIndex: number
   hand?: ParsedNote['hand']
 }
+// Notes starting this close after each other are one chord. Step Through groups
+// by it and the playhead reads by it, so a step always lights its whole chord.
+export const CHORD_GRACE_SEC = 0.03
+
 export function notesSoundingAt(tracks: ParsedTrack[], time: number, transpose = 0): SoundingNote[] {
-  const EPS = 0.02   // 20ms grace so a note landing right on the playhead counts
+  const END_EPS = 0.02   // a note ending right on the playhead is over
   const byMidi = new Map<number, SoundingNote>()
   for (const track of tracks) {
     if (track.isDrum) continue
     for (const n of track.notes) {
-      if (n.time - EPS <= time && time < n.time + n.duration - EPS) {
+      if (n.time - time <= CHORD_GRACE_SEC && (time <= n.time || time < n.time + n.duration - END_EPS)) {
         const midi = n.midi + transpose
         if (!byMidi.has(midi)) byMidi.set(midi, { midi, trackIndex: n.trackIndex, hand: n.hand })
       }

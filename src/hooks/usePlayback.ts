@@ -1,6 +1,7 @@
 import { useEffect, useRef, useCallback } from 'react'
 import { useStore } from '../store'
 import { startCountIn } from '../utils/countInRunner'
+import { gmJumped } from './useAudioEngine'
 
 export function usePlayback() {
   const rafRef = useRef<number | null>(null)
@@ -8,6 +9,10 @@ export function usePlayback() {
   // Fallback clock when JZZ player not available yet
   const fallbackStartPerfRef = useRef(0)
   const fallbackStartTimeRef = useRef(0)
+  // the speed the clock runs at; a tempo change while playing (the tempo
+  // arrows, Speed up gradually) re-anchors it, so the piano roll and the
+  // metronome follow the sound instead of keeping the old pace
+  const ratioRef = useRef(1)
 
   const stopRaf = useCallback(() => {
     if (rafRef.current) cancelAnimationFrame(rafRef.current)
@@ -21,7 +26,7 @@ export function usePlayback() {
     const { bpm, originalBpm, currentTime } = useStore.getState()
     fallbackStartPerfRef.current = performance.now()
     fallbackStartTimeRef.current = currentTime
-    const ratio = bpm / originalBpm
+    ratioRef.current = originalBpm > 0 ? bpm / originalBpm : 1
 
     const tick = () => {
       if (!isRunningRef.current) return
@@ -39,11 +44,14 @@ export function usePlayback() {
             const { loopRegionActive, loopStart, loopEnd } = useStore.getState()
 
             // ── Loop region seek — fires before end-of-file check ──────────────
-            if (loopRegionActive && loopStart !== null && loopEnd !== null && secs >= loopEnd) {
+            // (a loop reaching past the song's end turns at the end: 17. 12., a
+            // place at the last bars played on into the song's start)
+            if (loopRegionActive && loopStart !== null && loopEnd !== null && secs >= Math.min(loopEnd, duration > 0 ? duration : Infinity)) {
               try { player.play(); player.jumpMS(Math.floor(loopStart * 1000)) } catch {}
               fallbackStartPerfRef.current = performance.now()
               fallbackStartTimeRef.current = loopStart
               useStore.setState({ currentTime: loopStart })
+              gmJumped()   // the key lights start over with the music
               rafRef.current = requestAnimationFrame(tick)
               return
             }
@@ -55,10 +63,11 @@ export function usePlayback() {
                 fallbackStartPerfRef.current = performance.now()
                 fallbackStartTimeRef.current = 0
                 useStore.setState({ currentTime: 0 })
+                gmJumped()   // the key lights start over with the music
                 rafRef.current = requestAnimationFrame(tick)
                 return
               }
-              useStore.setState({ currentTime: duration, playbackState: 'stopped' })
+              useStore.setState({ currentTime: duration, playbackState: 'stopped', songEndedAt: Date.now() }) // played to its end (the queue listens)
               stopRaf(); return
             }
             useStore.setState({ currentTime: secs })
@@ -70,12 +79,12 @@ export function usePlayback() {
 
       // Fallback: performance.now() based clock
       const elapsed = (performance.now() - fallbackStartPerfRef.current) / 1000
-      const newTime = fallbackStartTimeRef.current + elapsed * ratio
+      const newTime = fallbackStartTimeRef.current + elapsed * ratioRef.current
       const duration = midi?.duration ?? 0
       const { loopRegionActive, loopStart, loopEnd } = useStore.getState()
 
       // ── Loop region seek (fallback/samples path) ─────────────────────────
-      if (loopRegionActive && loopStart !== null && loopEnd !== null && newTime >= loopEnd) {
+      if (loopRegionActive && loopStart !== null && loopEnd !== null && newTime >= Math.min(loopEnd, duration > 0 ? duration : Infinity)) {
         stopRaf()
         useStore.setState({ currentTime: loopStart, playbackState: 'paused' })
         Promise.resolve().then(() => useStore.setState({ playbackState: 'playing' }))
@@ -90,7 +99,7 @@ export function usePlayback() {
           Promise.resolve().then(() => useStore.setState({ playbackState: 'playing' }))
           return
         }
-        useStore.setState({ currentTime: duration, playbackState: 'stopped' })
+        useStore.setState({ currentTime: duration, playbackState: 'stopped', songEndedAt: Date.now() }) // played to its end (the queue listens)
         stopRaf(); return
       }
       useStore.setState({ currentTime: newTime })
@@ -160,6 +169,12 @@ export function usePlayback() {
       }
       if (state.playbackState !== 'playing' && prev.playbackState === 'playing') {
         stopRaf()
+      }
+      // another tempo mid-play: carry on from here at the new speed
+      if (state.playbackState === 'playing' && prev.playbackState === 'playing' && state.bpm !== prev.bpm) {
+        fallbackStartPerfRef.current = performance.now()
+        fallbackStartTimeRef.current = state.currentTime
+        ratioRef.current = state.originalBpm > 0 ? state.bpm / state.originalBpm : 1
       }
     })
     return unsub

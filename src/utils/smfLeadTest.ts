@@ -100,6 +100,17 @@ export function runSmfLeadTest(): number {
     check(marks(back) === marks(new Midi(raw)), `markers back in place on save: ${marks(back)}`)
   }
 
+  // A note repeated right on the cut, started before the previous one ends
+  {
+    const mid = new Uint8Array([
+      0x4d, 0x54, 0x68, 0x64, 0, 0, 0, 6, 0, 0, 0, 1, 0, 96,
+      0x4d, 0x54, 0x72, 0x6b, 0, 0, 0, 20,
+      0, 0x90, 60, 100, 96, 0x90, 60, 100, 0, 0x80, 60, 64, 96, 0x80, 60, 64, 0, 0xff, 0x2f, 0,
+    ])
+    const notes = new Midi(trimSmfLead(mid.buffer, 96)).tracks[0].notes
+    check(notes.length === 1 && notes[0].ticks === 0 && notes[0].durationTicks === 96, 'a repeated note on the cut keeps its length')
+  }
+
   // A real file (running status, several tracks): cut at bar 3, nothing lost after it
   for (const f of readdirSync('public/Demo').filter(n => /\.mid$/i.test(n))) {
     const r = readFileSync('public/Demo/' + f)
@@ -109,6 +120,29 @@ export function runSmfLeadTest(): number {
     const short = new Midi(trimSmfLead(raw, cut))
     const after = (m: Midi, d: number) => m.tracks.map(t => t.notes.filter(n => n.ticks >= d).map(n => [n.midi, n.ticks - d, n.durationTicks].join()).join(';')).join('|')
     check(after(short, 0) === after(orig, cut), f + ': every note after the cut, moved back')
+  }
+
+  // A track added while editing (the piano split into its two hands) survives
+  // the skipped bars being put back, with its notes in place and the pedal of
+  // the original track on its channel
+  {
+    const src = new Midi()
+    const p = src.addTrack(); p.channel = 0; p.instrument.number = 0; p.name = 'Piano'
+    p.addCC({ number: 64, value: 1, ticks: 0 })
+    p.addNote({ midi: 40, ticks: 1000, durationTicks: 100 }); p.addNote({ midi: 80, ticks: 1100, durationTicks: 100 })
+    const bytes2 = src.toArray()
+    const raw2 = bytes2.buffer.slice(bytes2.byteOffset, bytes2.byteOffset + bytes2.byteLength) as ArrayBuffer
+    const CUT2 = 960
+    const ed = midiToEditableCopy(trimSmfLead(raw2, CUT2))
+    const lh = ed.tracks.find(t => t.notes.length)!
+    const rh = ed.addTrack(); rh.channel = lh.channel; rh.instrument.number = 0; rh.name = 'Piano RH'
+    rh.notes.push(lh.notes.pop()!)
+    lh.name = 'Piano LH'
+    const back = restoreLeadForSave(ed, raw2, CUT2)
+    const named = (n: string) => back.tracks.find(t => t.name === n)
+    check(!!named('Piano RH') && named('Piano RH')!.notes.length === 1 && named('Piano RH')!.notes[0].ticks === 1100, 'an added track is kept, its note back in place')
+    check(named('Piano LH')!.notes.length === 1 && named('Piano LH')!.notes[0].ticks === 1000, 'the original track keeps only its own notes')
+    check((named('Piano RH')!.controlChanges[64]?.length ?? 0) === 1, 'the added track gets the channel\'s pedal')
   }
 
   console.log(`smfLead: ${pass} passed, ${fail} failed`)

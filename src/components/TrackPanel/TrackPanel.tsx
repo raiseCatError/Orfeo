@@ -1,14 +1,19 @@
 import { useMemo, useState, useRef, useEffect } from 'react'
-import { ChevronRight, Eye, Volume2, VolumeX, ChevronDown, AudioLines, ListTree, SlidersVertical, GripVertical, Sparkles } from 'lucide-react'
+import { ChevronRight, Eye, Volume2, VolumeX, ChevronDown, AudioLines, ListTree, SlidersVertical, GripVertical, Piano } from 'lucide-react'
 import { useStore } from '../../store'
-import { t } from '../../utils/i18n'
+import { trackColorAsDrawn } from '../../utils/handColors'
+import { t, tName } from '../../utils/i18n'
+import { trackLabel, trackHandWords } from '../../utils/trackLabel'
 import { GM_GROUPS } from '../../utils/gmInstruments'
 import type { TrackState } from '../../types'
 import { MarqueeText } from '../MarqueeText'
 import { usePlayback } from '../../hooks/usePlayback'
 import { NES } from '../../utils/noteEditorState'
 import Tooltip from '../Tooltip'
+import PracticeButton from '../Practice/PracticeButton'
 import PianoKeysIcon from '../PianoKeysIcon'
+import { saveTrackFlags } from '../../utils/sessionSave'
+import { isOnRoll } from '../../utils/trackShown'
 
 const GROUP_ORDER = [
   'piano', 'chromatic', 'organ', 'guitar', 'bass',
@@ -56,7 +61,7 @@ export default function TrackPanel() {
   // joined string is value-equal across renders whenever none of these
   // display-relevant fields changed. ──────────────────────────────────────
   const trackSignature = useStore((s) => s.tracks.map((t) =>
-    `${t.index}:${t.group ?? ''}:${t.trackName ?? ''}:${t.gmName}:${t.color}:${t.muted}:${t.solo}:${t.visible}:${t.showOnKeyboard}:${(t as any).channel}:${t.program}:${t.isDrum}`
+    `${t.index}:${t.group ?? ''}:${t.trackName ?? ''}:${t.name}:${t.practiceHand ?? ''}:${t.gmName}:${t.color}:${t.muted}:${t.solo}:${t.visible}:${t.showOnKeyboard}:${(t as any).channel}:${t.program}:${t.isDrum}`
   ).join('|'))
   const tracks = useMemo(() => useStore.getState().tracks, [trackSignature])
   const midi = useStore((s) => s.midi)
@@ -141,7 +146,7 @@ export default function TrackPanel() {
         ? [...order.map(idx => groupTracks.find(t => t.index === idx)).filter((t): t is TrackState => !!t),
            ...groupTracks.filter(t => !order.includes(t.index))]
         : groupTracks
-      return { key: g, label: GM_GROUPS[g]?.label ?? g, tracks: orderedTracks }
+      return { key: g, label: GM_GROUPS[g] ? tName(GM_GROUPS[g].label) : g, tracks: orderedTracks }
     })
   }, [tracks, customGroupOrder, customTrackOrder])
 
@@ -181,6 +186,7 @@ export default function TrackPanel() {
   }
 
   const hasSolo = tracks.some(t => t.solo)
+  useStore(s => s.mutedOnRoll)   // the eye stays bright for a muted track kept on the roll (Settings › Playback)
 
   // ── Focus on/off — the store's own flag (the Mixer uses the same) ─────────
   const isCurrentlyFiltered = useStore((s) => s.focusActive)
@@ -200,6 +206,7 @@ export default function TrackPanel() {
 
   return (
     <div
+      data-tour="tracks-panel"
       style={{
         width: trackPanelOpen ? 260 : 32,
         background: 'var(--bg-modal)',
@@ -218,7 +225,7 @@ export default function TrackPanel() {
           display: 'flex', flexDirection: 'column', alignItems: 'center',
           height: '100%', paddingTop: 10,
         }}>
-          <Tooltip title="Open Tracks panel" description="Shows every track with its mute, solo, and visibility controls.">
+          <Tooltip title={t`Open Tracks panel`} description={t`Shows every track with its mute, solo, and visibility controls.`}>
           <button
             onClick={() => setTrackPanelOpen(true)}
             style={{
@@ -234,12 +241,13 @@ export default function TrackPanel() {
           </button>
           </Tooltip>
           <Tooltip
-            title={!midi ? 'Open a MIDI file first' : midiEditorOpen ? 'MIDI Playback Editor is open' : 'MIDI Playback Editor'}
-            description={!midi ? 'Load a MIDI file to edit its playback.' : midiEditorOpen ? "Already open — check for it among your other windows." : 'Edit what you want to hear and see: rename tracks, reassign instruments, merge/split ...'}
+            title={!midi ? t`Open a MIDI file first` : midiEditorOpen ? t`MIDI Playback Editor is open` : t`MIDI Playback Editor`}
+            description={!midi ? t`Load a MIDI file to edit its playback.` : midiEditorOpen ? t`Already open — check for it among your other windows.` : t`Edit what you want to hear and see: rename tracks, reassign instruments, merge/split ...`}
             wrapperStyle={{ marginTop: 8 }}
           >
           <button
-            onClick={midi && !midiEditorOpen ? handleOpenEditor : undefined}
+            data-tour="tool-playback-editor"
+              onClick={midi && !midiEditorOpen ? handleOpenEditor : undefined}
             style={{
               background: 'none', border: 'none',
               cursor: !midi || midiEditorOpen ? 'default' : 'pointer',
@@ -256,11 +264,12 @@ export default function TrackPanel() {
           </Tooltip>
           {noteEditorEnabled && midi && (
             <Tooltip
-              title={noteEditorActive ? 'Exit note edit mode' : 'MIDI note editor'}
-              description={noteEditorActive ? 'Returns to normal playback view.' : 'Edit individual notes directly on the piano roll.'}
+              title={noteEditorActive ? t`Exit note edit mode` : t`MIDI note editor`}
+              description={noteEditorActive ? t`Returns to normal playback view.` : t`Edit individual notes directly on the piano roll.`}
               wrapperStyle={{ marginTop: 8 }}
             >
             <button
+              data-tour="tool-note-editor"
               onClick={handleToggleNoteEditor}
               style={{
                 background: 'none', border: 'none', cursor: 'pointer',
@@ -280,9 +289,10 @@ export default function TrackPanel() {
             </button>
             </Tooltip>
           )}
-          <Tooltip title="Console Mixer" description="Adjust volume, pan, and effects for every track individually." wrapperStyle={{ marginTop: 8 }}>
+          <Tooltip title={t`Console Mixer`} description={t`Adjust volume, pan, and effects for every track individually.`} wrapperStyle={{ marginTop: 8 }}>
           <button
-            onClick={() => useStore.getState().setMixerOpen(true)}
+            data-tour="tool-mixer"
+              onClick={() => useStore.getState().setMixerOpen(true)}
             style={{
               background: 'none', border: 'none', cursor: 'pointer',
               color: 'var(--text-dimmest)', padding: 4,
@@ -298,18 +308,7 @@ export default function TrackPanel() {
           {/* ── Dashed outline + low opacity — a same-shade disabled icon read as
               a normal, clickable nav icon until hovered; this makes "not yet
               shipped" visible at rest, not just on tooltip. ──────────────── */}
-          <Tooltip title="A dedicated Practice mode is planned but not built yet." oneLine wrapperStyle={{ marginTop: 8 }}>
-          <div
-            style={{
-              color: 'var(--state-disabled)', padding: 3,
-              display: 'flex', alignItems: 'center', justifyContent: 'center',
-              cursor: 'default', opacity: 0.55,
-              border: '1px dashed var(--border2)', borderRadius: 4,
-            }}
-          >
-            <Sparkles size={18} />
-          </div>
-          </Tooltip>
+          <PracticeButton size={18} wrapperStyle={{ marginTop: 8 }} />
         </div>
       )}
 
@@ -323,7 +322,7 @@ export default function TrackPanel() {
             paddingTop: 10,
             borderRight: '1px solid var(--bg-tile)',
           }}>
-            <Tooltip title="Close panel" oneLine placement="left">
+            <Tooltip title={t`Close panel`} oneLine placement="left">
             <button
               onClick={() => setTrackPanelOpen(false)}
               style={{
@@ -340,11 +339,12 @@ export default function TrackPanel() {
             </button>
             </Tooltip>
             <Tooltip
-              title={!midi ? 'Open a MIDI file first' : midiEditorOpen ? 'MIDI Playback Editor is open' : 'MIDI Playback Editor'}
-              description={!midi ? 'Load a MIDI file to edit its playback.' : midiEditorOpen ? "Already open — check for it among your other windows." : 'Edit what you want to hear and see: rename tracks, reassign instruments, merge/split ...'}
+              title={!midi ? t`Open a MIDI file first` : midiEditorOpen ? t`MIDI Playback Editor is open` : t`MIDI Playback Editor`}
+              description={!midi ? t`Load a MIDI file to edit its playback.` : midiEditorOpen ? t`Already open — check for it among your other windows.` : t`Edit what you want to hear and see: rename tracks, reassign instruments, merge/split ...`}
               wrapperStyle={{ marginTop: 8 }}
             >
             <button
+              data-tour="tool-playback-editor"
               onClick={midi && !midiEditorOpen ? handleOpenEditor : undefined}
               style={{
                 background: 'none', border: 'none',
@@ -362,12 +362,13 @@ export default function TrackPanel() {
             </Tooltip>
             {noteEditorEnabled && midi && (
               <Tooltip
-                title={noteEditorActive ? 'Exit note edit mode' : 'MIDI note editor'}
-                description={noteEditorActive ? 'Returns to normal playback view.' : 'Add, delete and move individual notes directly on the piano roll. Assign notes to Left/Right hand.'}
+                title={noteEditorActive ? t`Exit note edit mode` : t`MIDI note editor`}
+                description={noteEditorActive ? t`Returns to normal playback view.` : t`Add, delete and move individual notes directly on the piano roll. Assign notes to Left/Right hand.`}
                 wrapperStyle={{ marginTop: 8 }}
               >
               <button
-                onClick={handleToggleNoteEditor}
+                data-tour="tool-note-editor"
+              onClick={handleToggleNoteEditor}
                 style={{
                   background: 'none', border: 'none', cursor: 'pointer',
                   color: noteEditorActive ? 'var(--text-amber)' : 'var(--text-dimmest)',
@@ -384,8 +385,10 @@ export default function TrackPanel() {
               </button>
               </Tooltip>
             )}
-            <Tooltip title="Console Mixer" description={"Adjust volume, pan, chorus, and reverb \nfor every track and apply compression."} wrapperStyle={{ marginTop: 8 }}>
+            <Tooltip title={t`Console Mixer`} description={t`Adjust volume, pan, chorus, and reverb 
+for every track and apply compression.`} wrapperStyle={{ marginTop: 8 }}>
             <button
+              data-tour="tool-mixer"
               onClick={() => useStore.getState().setMixerOpen(true)}
               style={{
                 background: 'none', border: 'none', cursor: 'pointer',
@@ -400,20 +403,9 @@ export default function TrackPanel() {
             </button>
             </Tooltip>
             {/* ── Dashed outline + low opacity — see collapsed-strip twin above ── */}
-            <Tooltip title="Practice mode - coming soon" oneLine wrapperStyle={{ marginTop: 8 }}>
-            <div
-              style={{
-                color: 'var(--state-disabled)', padding: 3,
-                display: 'flex', alignItems: 'center', justifyContent: 'center',
-                cursor: 'default', opacity: 0.55,
-                border: '1px dashed var(--border2)', borderRadius: 4,
-              }}
-            >
-              {/* strokeWidth compensates for this icon's larger render size (20 vs
-                  siblings' 16), same reason as the AudioLines note-editor instances above. */}
-              <Sparkles size={20} strokeWidth={1.6} />
-            </div>
-            </Tooltip>
+            {/* strokeWidth compensates for this icon's larger render size (20 vs
+                siblings' 16), same reason as the AudioLines note-editor instances above. */}
+            <PracticeButton size={20} strokeWidth={1.6} wrapperStyle={{ marginTop: 8 }} />
           </div>
 
           {/* ── Track content ─────────────────────────────────────────────── */}
@@ -428,7 +420,7 @@ export default function TrackPanel() {
           }}>
             <ListTree size={14} style={{ color: 'var(--text-inactive)', flexShrink: 0 }} />
             <span style={{ color: 'var(--text-dimmest)', fontSize: 'var(--text-sm)', fontWeight: 600, textTransform: 'uppercase', letterSpacing: '0.1em' }}>
-              Tracks
+              {t`Tracks`}
             </span>
             {midi && (
               <>
@@ -436,8 +428,10 @@ export default function TrackPanel() {
                   {tracks.length}
                 </span>
                 <Tooltip
-                  title={allVisible ? 'Hide all tracks' : 'Show all tracks'}
-                  description={allVisible ? 'Hide every track’s notes on the Piano Roll \n— turn individual ones back on anytime' : 'Show every track’s notes \non the Piano Roll again'}
+                  title={allVisible ? t`Hide all tracks` : t`Show all tracks`}
+                  description={allVisible ? t`Hide every track’s notes on the Piano Roll 
+— turn individual ones back on anytime` : t`Show every track’s notes 
+on the Piano Roll again`}
                 >
                 <button
                   onClick={handleVisibleAll}
@@ -478,7 +472,7 @@ export default function TrackPanel() {
                     }}
                   >
                     <svg width="6" height="7" viewBox="0 0 6 7" style={{ marginRight: 3, flexShrink: 0 }}><polygon points="0,0 6,3.5 0,7" fill="currentColor"/></svg>
-                    {isCurrentlyFiltered ? 'Focus ON' : 'Focus OFF'}
+                    {isCurrentlyFiltered ? t`Focus ON` : t`Focus OFF`}
                   </button>
                   </Tooltip>
                 )}
@@ -490,7 +484,7 @@ export default function TrackPanel() {
           <div style={{ flex: 1, overflowY: 'auto', padding: '4px 0' }}>
             {!midi && (
               <div style={{ padding: '12px 14px', fontSize: 'var(--text-xs)', color: 'var(--text-muted)' }}>
-                Open a MIDI file to see tracks
+                {t`Open a MIDI file to see tracks`}
               </div>
             )}
 
@@ -517,6 +511,7 @@ export default function TrackPanel() {
                   }}>
                     <button
                       onClick={() => toggleGroupCollapse(key)}
+                      aria-label={collapsed ? t`Show ${label}` : t`Hide ${label}`} aria-expanded={!collapsed}
                       draggable={!isPiano}
                       onDragStart={!isPiano ? (e) => { e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', ''); setDraggedGroup(key) } : undefined}
                       onDragEnd={() => setDraggedGroup(null)}
@@ -543,9 +538,9 @@ export default function TrackPanel() {
                         themselves were individually clickable. ─────────────────── */}
                     {collapsed && (
                       <div style={{ display: 'flex', gap: 2 }}>
-                        {groupTracks.map(t => (
-                          <Tooltip key={t.index} title={t.trackName ?? t.gmName} description="Track's color in the piano roll">
-                            <div style={{ width: 7, height: 7, borderRadius: 2, background: t.color, flexShrink: 0 }} />
+                        {groupTracks.map(track => (
+                          <Tooltip key={track.index} title={trackLabel(track) ?? ''} description={t`Track's color in the piano roll`}>
+                            <div style={{ width: 7, height: 7, borderRadius: 2, background: trackColorAsDrawn(track.color, midi?.tracks.find(t => t.index === track.index)?.notes), flexShrink: 0 }} />
                           </Tooltip>
                         ))}
                       </div>
@@ -555,8 +550,8 @@ export default function TrackPanel() {
                       {groupTracks.length}
                     </span>
                     <Tooltip
-                      title={groupMuted ? `Unmute all ${label}` : `Mute all ${label}`}
-                      description={groupMuted ? t`Unmute and show every track in ${label}` : t`Mute and hide every track in ${label} at once`}
+                      title={groupMuted ? t`Unmute all: ${label}` : t`Mute all: ${label}`}
+                      description={groupMuted ? t`Unmute and show every track: ${label}` : t`Mute and hide every track at once: ${label}`}
                     >
                     <button
                       onClick={() => muteGroup(key, !groupMuted)}
@@ -579,6 +574,7 @@ export default function TrackPanel() {
                         key={track.index}
                         track={track}
                         dimmed={effectivelyMuted}
+                        hiddenByOthers={track.visible && !isOnRoll(track, hasSolo)}
                         onMute={() => useStore.getState().setTrackMuted(track.index, !track.muted)}
                         onSolo={() => updateTrack(track.index, { solo: !track.solo })}
                         onVisible={() => updateTrack(track.index, { visible: !track.visible })}
@@ -608,6 +604,7 @@ export default function TrackPanel() {
               )
             })}
           </div>
+          <UnsavedTracksLine />
           </div>
         </div>
       )}
@@ -617,10 +614,10 @@ export default function TrackPanel() {
 
 // ── Track row — three-line layout: name (top, full width) / track# + controls (mid) / ch+prog (bottom)
 function TrackRow({
-  track, dimmed, onMute, onSolo, onVisible, onKeyboard, onSoloForEdit, isSoloedForEdit,
+  track, dimmed, hiddenByOthers, onMute, onSolo, onVisible, onKeyboard, onSoloForEdit, isSoloedForEdit,
   isDragging, isHandleHovered, onHandleHover, onDragStart, onDragEnd, onDragOverRow, onDropRow,
 }: {
-  track: TrackState; dimmed: boolean
+  track: TrackState; dimmed: boolean; hiddenByOthers: boolean
   onMute: () => void; onSolo: () => void; onVisible: () => void; onKeyboard: () => void
   onSoloForEdit?: () => void; isSoloedForEdit?: boolean
   isDragging?: boolean; isHandleHovered?: boolean; onHandleHover?: (hovered: boolean) => void
@@ -629,8 +626,19 @@ function TrackRow({
 }) {
   // Friendly channel/program label
   const ch = (track as any).channel != null ? (track as any).channel + 1 : track.index + 1
-  const prog = track.isDrum ? 'drums' : `prog ${track.program + 1}`
+  const prog = track.isDrum ? t`drums` : t`prog ${track.program + 1}`
+  const drawnColor = useStore(s => trackColorAsDrawn(track.color, s.midi?.tracks.find(t => t.index === track.index)?.notes))
   const noteCount = useStore(s => (s.midi as any)?.tracks?.find((t: any) => t.index === track.index)?.notes?.length ?? 0)
+  // Amber dot on a button whose state differs from the song file's own (saved
+  // with the save badge or the Playback Editor; otherwise gone next time).
+  // Focus mode and the Note Editor's hand view change them only for the moment.
+  const base = useStore(s => s.mixerBaseline[track.index])
+  const passing = useStore(s => s.focusActive)
+  const sessionOnly = useStore(s => !s.saveTrackChangesEnabled)  // nothing to save, so no dots
+  const handView = useStore(s => s.noteEditorSoloTrackIndex !== null)
+  const muteChanged = !!base && !sessionOnly && !passing && track.muted !== base.muted
+  const eyeChanged = !!base && !sessionOnly && !passing && !handView && track.visible !== base.visible
+  const lightsChanged = !!base && !sessionOnly && track.showOnKeyboard !== base.showOnKeyboard
 
   // ── Color-line VU meter — Settings-gated (Playback & Practice). Same
   // velocity-scan + decay mechanism as the Console Mixer's ChannelStrip VU
@@ -655,7 +663,8 @@ function TrackRow({
       for (const note of pt.notes) {
         // Notes are sorted by time — skip once past current window
         if (note.time > currentTime + 0.02) break
-        if (currentTime < note.time + note.duration && note.velocity > maxVel) maxVel = note.velocity
+        if (currentTime >= note.time + note.duration) continue
+        if (note.velocity > maxVel) maxVel = note.velocity
       }
       if (maxVel > 0) vuLevel.current = maxVel * tr.volume
     })
@@ -669,6 +678,26 @@ function TrackRow({
     return () => { unsub(); cancelAnimationFrame(raf) }
   }, [trackVuColorEnabled, track.index])
 
+  // The colour pill beside the name: a VU meter, or a plain bar with the meters off
+  const pill = (color: string, fillRef: React.RefObject<HTMLDivElement | null>, style?: React.CSSProperties) => trackVuColorEnabled ? (
+    <div style={{
+      width: 3, height: 20, borderRadius: 2, flexShrink: 0,
+      opacity: dimmed ? 0.6 : 1, position: 'relative', overflow: 'hidden', ...style,
+    }}>
+      {/* Dim tint — fills the whole pill so it always reads as this track's color ── */}
+      <div style={{ position: 'absolute', inset: 0, background: color, opacity: 0.18 }} />
+      {/* Floor — bottom 25%, full color, always on regardless of playback state ── */}
+      <div style={{ position: 'absolute', left: 0, right: 0, bottom: 0, height: '25%', background: color }} />
+      {/* VU fill — grows upward from the floor with playback level (transform, not height) ── */}
+      <div ref={fillRef} style={{
+        position: 'absolute', left: 0, right: 0, bottom: '25%', height: '75%',
+        background: color, transform: 'scaleY(0)', transformOrigin: 'bottom',
+      }} />
+    </div>
+  ) : (
+    <div style={{ width: 3, height: 20, background: color, borderRadius: 2, flexShrink: 0, opacity: dimmed ? 0.6 : 1, ...style }} />
+  )
+
   return (
     <div
       onClick={onSoloForEdit}
@@ -677,7 +706,7 @@ function TrackRow({
       style={{
         padding: '6px 10px 5px 8px',
         borderBottom: '1px solid var(--border-row)',
-        opacity: isDragging ? 0.4 : dimmed ? 0.45 : 1,
+        opacity: isDragging ? 0.4 : 1,
         transition: 'opacity 0.15s, background 0.1s',
         cursor: onSoloForEdit ? 'pointer' : 'default',
         background: isSoloedForEdit ? 'var(--accent-amber-selected-bg)' : 'transparent',
@@ -687,7 +716,10 @@ function TrackRow({
       onMouseLeave={e => { if (onSoloForEdit && !isSoloedForEdit) (e.currentTarget as HTMLElement).style.background = 'transparent' }}
     >
       {/* ── Row 1: drag handle + color bar + instrument name ──────────────── */}
-      <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+      {/* A silent track fades everything but the eye, which only shows its own
+          state: faded too only when mute or solo keeps the track off the roll
+          (trackShown.ts — "Muted tracks stay on the roll" in Settings › Playback) */}
+      <div style={{ display: 'flex', alignItems: 'center', gap: 6, opacity: dimmed ? 0.45 : 1, transition: 'opacity 0.15s' }}>
         <div
           draggable
           onDragStart={e => {
@@ -715,52 +747,35 @@ function TrackRow({
         >
           <GripVertical size={11} />
         </div>
-        {trackVuColorEnabled ? (
-          <div style={{
-            width: 3, height: 20, borderRadius: 2, flexShrink: 0,
-            opacity: dimmed ? 0.6 : 1, position: 'relative', overflow: 'hidden',
-          }}>
-            {/* Dim tint — fills the whole pill so it always reads as this track's color ── */}
-            <div style={{ position: 'absolute', inset: 0, background: track.color, opacity: 0.18 }} />
-            {/* Floor — bottom 25%, full color, always on regardless of playback state ── */}
-            <div style={{ position: 'absolute', left: 0, right: 0, bottom: 0, height: '25%', background: track.color }} />
-            {/* VU fill — grows upward from the floor with playback level (transform, not height) ── */}
-            <div ref={vuFillRef} style={{
-              position: 'absolute', left: 0, right: 0, bottom: '25%', height: '75%',
-              background: track.color, transform: 'scaleY(0)', transformOrigin: 'bottom',
-            }} />
-          </div>
-        ) : (
-          <div style={{ width: 3, height: 20, background: track.color, borderRadius: 2, flexShrink: 0, opacity: dimmed ? 0.6 : 1 }} />
-        )}
-        <MarqueeText name={track.trackName ?? track.gmName} spanStyle={{ fontSize: 'var(--text-sm)', fontWeight: 500, color: 'var(--text-muted)' }} />
+        {pill(drawnColor, vuFillRef)}
+        <MarqueeText name={[trackHandWords(track), trackLabel(track)].filter(Boolean).join(' · ')} spanStyle={{ fontSize: 'var(--text-sm)', fontWeight: 500, color: 'var(--text-muted)' }} />
       </div>
 
       {/* ── Row 2: track number (left) + M/S/V/K controls (right) ─────────── */}
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginTop: 3, paddingLeft: 26 }}>
-        <span style={{ fontSize: 10, color: 'var(--text-inactive)', fontFamily: 'var(--font-mono)' }}>track {track.index + 1}</span>
+        <span style={{ fontSize: 10, color: 'var(--text-inactive)', fontFamily: 'var(--font-mono)', opacity: dimmed ? 0.45 : 1 }}>{t`track ${track.index + 1}`}</span>
         <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--space-1)' }}>
-          <IBtn onClick={onMute} active={track.muted}
-            title={track.muted ? 'Unmute' : 'Mute'}
+          <IBtn onClick={onMute} active={track.muted} changed={muteChanged} faded={dimmed}
+            title={track.muted ? t`Unmute` : t`Mute`}
             description={track.muted ? t`Unmute audio` : t`Mute audio`}
             activeColor="var(--status-error)">
             <span style={{ fontSize: 'var(--text-xs)', fontWeight: 700, fontFamily: 'var(--font-mono)', lineHeight: 1 }}>M</span>
           </IBtn>
-          <IBtn onClick={onSolo} active={track.solo}
-            title={track.solo ? 'Unsolo' : 'Solo'}
-            description={track.solo ? 'Unsolo track' : 'Solo track'}
+          <IBtn onClick={onSolo} active={track.solo} faded={dimmed}
+            title={track.solo ? t`Unsolo` : t`Solo`}
+            description={track.solo ? t`Unsolo track` : t`Solo track`}
             activeColor="var(--text-amber)">
             <span style={{ fontSize: 11, fontWeight: 700, fontFamily: 'var(--font-mono)', lineHeight: 1 }}>S</span>
           </IBtn>
-          <IBtn onClick={onVisible} active={!track.visible}
-            title={track.visible ? 'Hide in roll' : 'Show in roll'}
-            description={track.visible ? 'Hide notes on the Piano Roll' : "Show notes on the Piano Roll"}
+          <IBtn onClick={onVisible} active={!track.visible} changed={eyeChanged} faded={hiddenByOthers}
+            title={track.visible ? t`Hide in roll` : t`Show in roll`}
+            description={track.visible ? t`Hide notes on the Piano Roll` : t`Show notes on the Piano Roll`}
             activeColor="var(--status-error-hover)" inactiveColor="var(--status-success-text)">
             {track.visible ? <Eye size={12} /> : <EyeClosed size={12} />}
           </IBtn>
-          <IBtn onClick={onKeyboard} active={track.showOnKeyboard}
-            title={track.showOnKeyboard ? 'Lit on keyboard' : 'Not lit on keyboard'}
-            description={track.showOnKeyboard ? 'Notes light up on keyboard' : "Notes are not lit on keyboard"}
+          <IBtn onClick={onKeyboard} active={track.showOnKeyboard} changed={lightsChanged} faded={dimmed}
+            title={track.showOnKeyboard ? t`Lit on keyboard` : t`Not lit on keyboard`}
+            description={track.showOnKeyboard ? t`Notes light up on keyboard` : t`Notes are not lit on keyboard`}
             activeColor="var(--text-amber)">
             <PianoKeysIcon width={13} height={9} />
           </IBtn>
@@ -768,39 +783,73 @@ function TrackRow({
       </div>
 
       {/* ── Row 3: MIDI channel + program + note count ────────────────────── */}
-      <div style={{ display: 'flex', gap: 6, marginTop: 2, paddingLeft: 26 }}>
-        <span style={{ fontSize: 10, lineHeight: '11px', color: 'var(--text-track-meta)', fontFamily: 'var(--font-mono)' }}>ch {ch}</span>
+      <div style={{ display: 'flex', gap: 6, marginTop: 2, paddingLeft: 26, opacity: dimmed ? 0.45 : 1 }}>
+        <span style={{ fontSize: 10, lineHeight: '11px', color: 'var(--text-track-meta)', fontFamily: 'var(--font-mono)' }}>{t`ch ${ch}`}</span>
         <span style={{ fontSize: 10, lineHeight: '11px', color: 'var(--text-track-meta)', fontFamily: 'var(--font-mono)' }}>·</span>
         <span style={{ fontSize: 10, lineHeight: '11px', color: 'var(--text-track-meta)', fontFamily: 'var(--font-mono)' }}>{prog}</span>
         <span style={{ fontSize: 10, lineHeight: '11px', color: 'var(--text-track-meta)', fontFamily: 'var(--font-mono)' }}>·</span>
-        <span style={{ fontSize: 10, lineHeight: '11px', color: 'var(--text-track-meta)', fontFamily: 'var(--font-mono)' }}>{noteCount} notes</span>
+        <span style={{ fontSize: 10, lineHeight: '11px', color: 'var(--text-track-meta)', fontFamily: 'var(--font-mono)' }}>{t`Notes: ${noteCount}`}</span>
       </div>
     </div>
   )
 }
 
 // ── IBtn — icon button for track controls: color driven by active state ───
-function IBtn({ children, onClick, active, title, description, activeColor = 'var(--text-amber)', inactiveColor = 'var(--text-icon-inactive)' }: {
+function IBtn({ children, onClick, active, changed, faded, title, description, activeColor = 'var(--text-amber)', inactiveColor = 'var(--text-icon-inactive)' }: {
   children: React.ReactNode; onClick: () => void
-  active?: boolean; title?: string; description?: string; activeColor?: string; inactiveColor?: string
+  active?: boolean; changed?: boolean; faded?: boolean; title?: string; description?: string; activeColor?: string; inactiveColor?: string
 }) {
   const button = (
     <button
       onClick={e => { e.stopPropagation(); onClick() }}
       style={{
-        display: 'flex', alignItems: 'center', justifyContent: 'center',
+        position: 'relative', display: 'flex', alignItems: 'center', justifyContent: 'center',
         width: 22, height: 22, background: 'none', border: 'none', cursor: 'pointer',
         color: active ? activeColor : inactiveColor,
-        borderRadius: 4, transition: 'color 0.1s',
+        borderRadius: 4, transition: 'color 0.1s, opacity 0.15s', opacity: faded ? 0.45 : 1,
       }}
       onMouseEnter={e => { if (!active) e.currentTarget.style.color = 'var(--text-icon-hover)' }}
       onMouseLeave={e => { e.currentTarget.style.color = active ? activeColor : inactiveColor }}
     >
       {children}
+      {changed && <span aria-hidden="true" style={{ position: 'absolute', top: 1, right: 1, width: 5, height: 5, borderRadius: '50%', background: 'var(--text-amber)' }} />}
     </button>
   )
   // oneLine tooltips take a single string — description is the more useful
   // half (what clicking actually does), title alone is just the button's
   // own state name (e.g. "Mute"), so it's the fallback, not the default.
   return title ? <Tooltip title={description ?? title} oneLine muted>{button}</Tooltip> : button
+}
+
+// ── Under the track list, while shown / lights / mute differ from the file ───
+// They're kept only until the song closes; one click saves them as a new version.
+function UnsavedTracksLine() {
+  const count = useStore(s => {
+    if (!s.midi || !s.saveTrackChangesEnabled) return 0
+    const handView = s.noteEditorSoloTrackIndex !== null
+    let n = 0
+    for (const tr of s.tracks) {
+      const b = s.mixerBaseline[tr.index]
+      if (!b) continue
+      // one change per button that differs (mute, eye, keyboard lights)
+      if (tr.showOnKeyboard !== b.showOnKeyboard) n++
+      if (!s.focusActive && !s.practiceActive && tr.muted !== b.muted) n++
+      if (!s.focusActive && !s.practiceActive && !handView && tr.visible !== b.visible) n++
+    }
+    return n
+  })
+  const [saving, setSaving] = useState(false)
+  if (!count) return null
+  return (
+    <div style={{ flexShrink: 0, display: 'grid', gridTemplateColumns: 'auto minmax(0, 1fr)', columnGap: 7, alignItems: 'baseline', padding: '7px 14px 8px', borderTop: '1px solid var(--border)', fontSize: 10, lineHeight: 1.45, color: 'var(--text-muted)', fontFamily: 'var(--font-ui)' }}>
+      <span aria-hidden="true" style={{ width: 5, height: 5, borderRadius: '50%', background: 'var(--text-amber)', alignSelf: 'center' }} />
+      <span>
+        {count === 1 ? t`You've made 1 change.` : t`You've made ${count} changes.`}{' '}
+        <button disabled={saving} onClick={async () => { setSaving(true); try { await saveTrackFlags() } finally { setSaving(false) } }}
+          style={{ background: 'none', border: 'none', padding: 0, cursor: saving ? 'default' : 'pointer', color: 'var(--text-amber)', fontSize: 10, fontFamily: 'var(--font-ui)', textDecoration: 'underline', textUnderlineOffset: 2 }}>
+          {saving ? t`Saving…` : t`Save them`}
+        </button>
+      </span>
+    </div>
+  )
 }

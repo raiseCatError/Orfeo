@@ -16,7 +16,7 @@ feature list see the [README](../README.md).
 - [Directory layout](#directory-layout)
 - [Rendering — PixiJS / WebGL](#rendering--pixijs--webgl)
 - [State — Zustand](#state--zustand)
-- [Audio — two engines](#audio--two-engines)
+- [Audio — three engines](#audio--three-engines)
 - [MIDI keyboard input](#midi-keyboard-input)
 - [MIDI parsing and foreign formats](#midi-parsing-and-foreign-formats)
 - [Music theory — tonal.js](#music-theory--tonaljs)
@@ -24,12 +24,17 @@ feature list see the [README](../README.md).
 - [Metadata embedded in the MIDI file](#metadata-embedded-in-the-midi-file)
 - [Tap Tempo — beat-grid corrections](#tap-tempo--beat-grid-corrections)
 - [Hand-assignment engine](#hand-assignment-engine)
+- [Trained hand model](#trained-hand-model)
 - [Hand colours, track colours and Focus](#hand-colours-track-colours-and-focus)
 - [MIDI Note Editor — edit state](#midi-note-editor--edit-state)
+- [Practice mode](#practice-mode)
+- [Lesson arranger and lesson versions](#lesson-arranger-and-lesson-versions)
+- [Score and fingering](#score-and-fingering)
 - [Export to audio](#export-to-audio)
 - [Piano-roll hit effects](#piano-roll-hit-effects)
 - [Auto-update](#auto-update)
 - [Note-naming systems](#note-naming-systems)
+- [Translations](#translations)
 - [Build and packaging](#build-and-packaging)
 
 ---
@@ -103,12 +108,16 @@ between them:
 electron/          Main process only — Node.js APIs, filesystem, dialogs, auto-update
   main.ts          App lifecycle, IPC handlers, prefs, demo-folder seeding
   preload.ts       contextBridge surface
+  practiceHistory.ts, movedSongs.ts, translations.ts, …   one job each, with a *Test.ts beside it
 
 src/               Renderer process — everything the user sees
   components/       UI, organised by feature area (Keyboard/, PianoRoll/, Mixer/, MidiEditor/, …)
   hooks/            React hooks that own the runtime logic (useAudioEngine, useSamplesEngine, useChordSequence, …)
   store/            Zustand global store (index.ts) — one OrfeoStore interface
-  utils/            Pure functions, no React (chordDetection, chordVocabulary, chordSequenceBuilder, trackChordRole, beatGrid, handAssignment, midiParser, …)
+  utils/            Pure functions, no React (chordDetection, chordVocabulary, chordSequenceBuilder, trackChordRole, beatGrid, handAssignment, handModel, midiParser, …)
+  practice/         Practice mode and the Lesson arranger: listening, waiting, sessions, history, versions, arranging (small zustand stores beside pure logic)
+  notation/         MIDI → score (score.ts) and drawing it with VexFlow (draw.ts)
+  i18n/             English source texts (locales/en.json) and translator hints
   types/            Shared TypeScript interfaces
 
 public/            Bundled at build time — worklet, demo files, fonts, app icon
@@ -153,6 +162,18 @@ not by React or the DOM.
 React still owns everything **around** the roll (toolbars, panels, modals);
 PixiJS owns only the roll surface itself. The two communicate through the
 Zustand store and a small set of refs, never by React re-rendering the canvas.
+
+**Where a moment sits on the roll** is decided in one place,
+`src/utils/rollGeometry.ts`, and everything on the roll uses it: the notes, the
+bar lines, the loop region, hit effects and Note Editor clicks and drags. The
+hit line is the playbar (80 % down) or, with the playbar hidden, the top edge
+of the docked keyboard. The roll's top edge always shows the same moment ahead
+(`VISIBLE_SECONDS` ÷ zoom) either way. So hiding the playbar stretches the
+picture down to the keyboard and leaves the notes coming up where they are.
+Notes are drawn from the roll's bottom edge to its top edge (`shownTimes`).
+Never compute a time↔pixel mapping locally: before this rule the loop overlay
+had its own copy, and with the playbar hidden it disagreed with the notes
+(issue #61).
 
 ---
 
@@ -222,7 +243,12 @@ channel set to the wrong instrument for the rest of the session.
   **utility process** (`electron/audioHost.ts`). A crash there restarts the
   sound (`nativeClient.ts` re-starts it and re-sends the song); Orfeo itself
   keeps running. Main only introduces the renderer and the host through a
-  `MessageChannelMain`; commands and ~30 Hz status flow over that port.
+  `MessageChannelMain`; commands and ~30 Hz status flow over that port. One
+  connection is live at a time (`electron/hostConnection.ts`): a reload or a new
+  window posts a new `init`, and the *replacement* is what ends the old page's
+  engine and its running offline renders — a port's `close` event may arrive
+  after the newer port is wired, and cleaning up there would tear down the new
+  connection instead. Every port message goes through `ConnectionHolder.post`.
 - **Engine:** one audio thread owns WASAPI and FluidSynth (2.5.7 *glib* build —
   the glib-free builds crash with ≥ 8 audio groups). It plays the song from a
   flat time-sorted event list, splitting each period at event times, mixes the
@@ -234,10 +260,13 @@ channel set to the wrong instrument for the rest of the session.
   from the sound set + CC91/CC93) on the channel's L + R, corrected for mono vs
   stereo samples and pan (`sf2.rs` reads the presets' generators;
   REVERB_LEVEL / CHORUS_LEVEL measured against spessasynth), feeds
-  `reverb.rs`: a sample-exact port of the plate Samples plays (spessasynth's
-  Dattorro at its starting values — Orfeo never sends the GS reset that would
-  load Hall 2), and its chorus at starting values (no depth or rate: the send,
-  one sample late, at half level). Parity is measured,
+  `reverb.rs`: a sample-exact port of what Studio plays once a sound set is
+  loaded (spessasynth's Dattorro on Hall 2, and its stereo chorus on Chorus 3;
+  without a sound set spessasynth's effects are empty, so measure with one).
+  Drums stay out of the chorus. FluidSynth's filter takes 3 dB off every
+  sound's resonance where spessasynth takes 0.3 dB; a channel offset on the
+  filter gives that back (`studio_filter` in `fluid.rs`, reapplied after
+  CC121). Parity is measured,
   not assumed: render the same song through both synths and compare each
   part's level, reverb and chorus (local tool, docs/Tools/engine-parity).
   It runs auto-level → compressor → safety limiter (no look-ahead) → tone on the song bus only, then
@@ -286,6 +315,28 @@ each key press.
   the device last played; Settings lists them all, with *listen to all / only
   ticked*. The first time a device is ever seen, the Settings window opens on
   *MIDI Keyboard* (once per device, `seenDevices`).
+- **Keyboard range.** MIDI never reports how many keys a keyboard has, so any
+  connected device with no known range is asked once
+  (`components/KeyboardRangePrompt.tsx`): lowest key, then highest. The two
+  presses are read in `handleMessage` before the listen filter, so a keyboard
+  not listened to can still answer. Ranges are kept per device in
+  `keyRanges` (skipped ones in `rangeAsked`); simulated keyboards only for the
+  session. The prompt waits for a running tour, and the first-connection
+  Settings window waits for the prompt. `utils/keyboardRange.ts`
+  `fitKeyboardSize` picks the smallest on-screen size (61 / 73 / 88) holding
+  the range, applied once per keyboard played so a size chosen by hand stays.
+  Outside practice mode only; practice mode keeps 88 keys.
+- **Key lights.** `hooks/keyLightsOutput.ts` lights the player's own keyboard
+  with the song notes the on-screen keyboard shows (`activeKeys` /
+  `activeKeyColors`, minus the player's own keys), sending only the changes,
+  once per burst of note changes (a microtask, so it keeps going with the
+  window in the background). Per device (`keyLights`, default from
+  `utils/keyLights.ts` `defaultSetup`): *off*, *notes* (note on velocity 1 /
+  note off on one channel) or *partykeys* (its open SysEx LED protocol, per-key
+  RGB). It sends to the output with the input's model name (`outputFor`).
+  Light notes a keyboard echoes back are dropped in `handleMessage`
+  (`utils/keyLightEcho.ts`). MIDI access asks for SysEx, falling back
+  without it.
 - **Note path.** Sound first, display second: the handler calls the engine's
   `liveNoteOn` straight away, then updates `activeKeys` / `midiHeldKeys`. A
   store update runs every subscriber synchronously, and none of that should
@@ -331,6 +382,19 @@ each key press.
 
 `midiParser.ts` also reads Orfeo's own meta events (see next section) so a file
 re-opened in Orfeo restores its key, track names, colours, and edit history.
+
+alphaTab keeps a piano/organ's whole grand staff on one track and one shared
+channel (`playbackInfo` lives once per `Track`, not per `Staff`), and never
+writes a track-name meta event at all — unlike a notation program's own MIDI
+export, which always splits a grand staff into two tracks. Before generation,
+`foreignFormatImport.ts` splits any multi-staff piano/organ track into one
+track per staff, each kept on the track's original channel, and sets the
+output file to SMF Type 1 (`MidiFileFormat.MultiTrack`) — alphaTab defaults to
+Type 0, which would otherwise multiplex same-channel tracks back into one
+indistinguishable stream on write. This restores the shape
+`findStavePairs()` (see "Hand-assignment engine" below) looks for, so an
+imported file's hands come from its staves exactly as a native MIDI export's
+would, instead of falling back to the generic per-track guess.
 
 ---
 
@@ -378,6 +442,7 @@ change to one rule lands in both:
 | `src/utils/starmap.ts`, `src/components/Starmap/`, `src/hooks/useStarmapMorph.ts` | Scales Explorer's Starmap view — made available by Settings › Appearance (`store.starmapEnabled`), shown by the explorer's own STARMAP switch (session state, Circle of Fifths default). Glide: `pairVertices` (shared notes stay, rest least-arc matched), OKLab `mixColour`, ≤400 ms and ≤60 % of a progression step, reduced-motion snap. Held MIDI chords (`store.midiHeldKeys`, written only by useMidiInput) of 3–6 notes take over the star while held (40 ms settle), drawing only. 12-note chromatic ring drawn in the Circle of Fifths' slot, chord star from the explorer's lit chord (`litChord`, set beside each struck chord), scale outline, blue note (`ScaleDef.blueNote`), note colours `PITCH_CLASS_COLORS` (utils/colors.ts). Keys picked through the same `pickKey` as the wedges |
 | `src/utils/genreVoicing.ts` | Chord Explorer Styles (9) — numeral × quality → richer chord type, Classic chord where a Style has none; `isTritoneSub` (Ipanema: a V resolving down a fifth → ♭II7♯11). Style chords missing from the curated tile list resolve from the full chord dictionary |
 | `src/components/ExplorerOctaveControl.tsx` | Octave ˄ ˅ ↺, writes the shared `store.explorerOctave` (session-only) and moves lit keys with it |
+| `src/hooks/usePlayedNotes.ts` + `readPlayedNotes` / `keyWentDown` / `scalesThatFit` in `explorerShared.ts` | Listening to the keyboard: 3+ different held notes (`store.midiHeldKeys`) are read `PLAYED_SETTLE_MS` after the last key goes down; letting go keeps the reading. The Chord Explorer names and selects the chord in the voicing played, silently (`showVoiced`, shared with "Open in Chord Explorer"), switching tier and lifting a notes / hand filter or search that would hide its tile; notes that make no chord light up with their names instead. Both write it with `playedLabel` (slash chord + "1st inv" when inverted, held notes low to high); the Scales Explorer's info row names it and lists the scales it fits (major and natural minor keys first, then keys on the chord's root, then nearest on the circle of fifths), click one to choose it. Off while the Explorer plays a progression |
 
 Shared store fields: `progressionVoicing` (persisted), `colorRootNoteEnabled`
 (persisted, the "Accent root note" switch), `explorerOctave` (session-only).
@@ -390,8 +455,12 @@ the scale rather than stacked from it. Progressions play as written, so a step
 can fall outside the selected scale; a step matching a tile lights that tile.
 Layout: explorer area (circle, tiles, info row) on the left, a settings
 column on the right (`SettingRow`: control left, title + description right).
-The window opens centred with its bottom edge measured onto the keyboard's
-chord header (`defaultPos` + a one-shot layout effect).
+The window opens where it was last dragged (`explorerPositions` in the store,
+saved with the prefs, kept inside the app window by `explorerPosInWindow`), the
+first time centred with its bottom edge measured onto the keyboard's chord
+header (`defaultPos` + a one-shot layout effect). Content changing size moves
+only the bottom edge; `useKeepBottomOnScreen` nudges the panel up just enough if
+that edge would leave the window. Both Explorers work the same way.
 
 Every draggable floating window carries `app-no-drag` on its root: the top
 bar is the window's drag region, and Electron gives that region the click
@@ -413,6 +482,12 @@ rather than into a sidecar file in app-data.
 | `ORFEO_KEY:` | Detected / user-set key signature |
 | `ORFEO_TRACK_NAME:N:` | Per-track rename from the Playback Editor |
 | `ORFEO_TRACK_COLOR:N:#hex` | Per-track colour |
+| `ORFEO_TRACK_MUTED:N:` / `ORFEO_TRACK_VISIBLE:N:` / `ORFEO_TRACK_KEYBOARD:N:` | Per-track mute, eye and key lights |
+| `ORFEO_HAND_MAP:N:` | Which hand plays each note of a track (run-length encoded) |
+| `ORFEO_HANDS_APPROVED` / `ORFEO_HANDS_UNCHECKED` | The hands were approved (the song is a lesson), or not checked yet |
+| `ORFEO_FINGERS:N:` | The player's finger numbers on a track |
+| `ORFEO_ARRANGED:` | A version Orfeo arranged: which kind, and the original's file name (never its folder) |
+| `ORFEO_SOURCE:` | The file came from another format (e.g. Guitar Pro) |
 | `ORFEO_HISTORY` | Full edit history — every editor / mixer / tempo-key save |
 
 <details>
@@ -427,7 +502,13 @@ because unknown text meta events are preserved by every conformant MIDI parser.
 </details>
 
 Edited files are saved as **`<name>_ORFEO_v{N}.mid`** (first edit is `v1`) inside
-the library folder's `Orfeo/` subfolder — the original is never modified.
+the library folder's `Orfeo/` subfolder — the original is never modified. A
+change to the music makes the next version: a track deleted, split or merged;
+notes added, deleted, moved, repitched, resized or made louder or softer; tempo
+or key saved into the song. Anything else (instruments, colours, names, shown /
+lights / mute, the Mixer, which hand plays a note) saves into the same
+`_ORFEO_vN` copy. One place decides: `saveOutputPath` in `electron/main.ts`,
+with the rule in `src/utils/orfeoVersioning.ts`.
 
 ---
 
@@ -461,6 +542,15 @@ src/components/Settings/
 - **Store:** `settingsWindowOpen` / `settingsWindowGroup` (session only),
   `openSettingsWindow(group?)` (`Ctrl` `,`, Setup's arrows, Open settings) and
   the saved `samplesIntroduced` flag (first Samples pick opens the window).
+- **Size and scale:** the window is laid out at its designed 1000 × 640 and
+  scaled as one piece with CSS `zoom` (`frameZoom` = the tighter of width and
+  height against that size, 1–2×), so every card, text and control grows in
+  proportion and the layout never changes. The frame (screen px) is moved by the
+  header and resized by any edge (one side) or corner (keeps proportions);
+  double-clicking an edge resets it. It opens at up to 85 % of the app window, is
+  kept below the 44 px title strip, and is saved as `settingsWindowFrame`.
+  Geometry is pure and tested in `utils/settingsFrame.ts`. Popups opened from
+  it (tooltips, dialogs) are portals outside the zoom: right place, usual size.
 - **Shared hooks** for state both places show: `useSoundfonts` (sound sets,
   Samples loading), `useUpdateCheck`, `useAppZoom`. The update-status and
   sound-set-progress IPC channels allow only one listener each, so their
@@ -525,7 +615,10 @@ control's ratio) are never touched.
 |---|---|---|
 | Tap fit | `src/utils/tapTempoFit.ts` | Taps → one steady period + the time of beat 1; missed / doubled / stray taps rejected |
 | Snap to notes | `src/utils/tapRefine.ts` | Searches ±2% tempo / ±80 ms phase around the fit for the grid that best matches weighted note onsets (kick, snare, bass heaviest); keeps the taps if the notes don't clearly line up. `matchFileBeat` detects taps sitting on the file's own beats at ×1 / ×2 / ×½ |
+| Repeat hint | `src/utils/repeatHint.ts` | From the tapped beat, finds music that repeats over a length the bars on screen can't fit and suggests bar lengths in the Tap result |
+| Copy bars | `src/utils/copyBars.ts` | Lines the notes of two versions up into a time map and carries the good file's beat layer across it (`TempoSegment.map`) |
 | Grid rewrite | `src/utils/tempoCorrection.ts` | `TempoSegment`s (start, anchor, period, beats per bar) → rewritten beat layer; a segment with `snap` passes the file's own bars / time signatures through and only rescales the tempo number (double-time files) |
+| Rebuild tempo | `src/components/FileInfoModal.tsx` | Plays the song from the start for tapping; the one tempo tapped then replaces any kept before |
 | Session | `src/utils/tapTempoSession.ts`, `src/hooks/useTapTempo.ts` | Arm → tap (Space / MIDI note-on) → result → keep / adjust / cancel; taps stamped in *heard* time (output-latency compensated) |
 | UI | `src/components/Transport/TapTempoPad.tsx` | TAP pad, result panel, right-click list of kept tempos |
 
@@ -564,21 +657,75 @@ plays count in (`usePlayback.play`), never scrub blips or loop wraps.
 
 ## Hand-assignment engine
 
-`src/utils/handAssignment.ts` decides which hand plays each note. It is a
-cost-minimisation model: notes are clustered by onset, harmonic links are
-detected, and the assignment that minimises the total of movement cost, hand-
-switch cost, collision rate, and inversion cost is chosen, then isolated
-one-note flips are cleaned up.
+`src/utils/handAssignment.ts` decides which hand plays each note, one
+keyboard instrument at a time (`assignHandsByTrack`, used by the parser and the
+Playback Editor's save):
 
-Two presentation modes: **Practice** (a smoothly moving split line) and
-**Performance** (per-note hand tags). Live hardware input has an adjustable
-split sensitivity.
+- **Staves first.** `findStavePairs` finds the two tracks a notation program
+  writes for one two-staff instrument: named for the hands (RH / LH, treble /
+  bass), or the only two keyboard tracks on one channel, or the only two with
+  one name, and in both of the last two cases clearly apart in register and
+  hardly ever striking the same key together. Upper staff = right hand, lower
+  = left, confidence 1, never second-guessed.
+- **Every other keyboard track is its own instrument** (an organ, a second
+  piano, MuseScore's chord-symbol track) and gets its own hands from
+  `assignHands`. Tracks are never pooled across instruments.
+- **`assignHands(notes)`, one stream:** a stream that is visibly two tracks of
+  one instrument is labelled by average pitch; a single melodic line (two notes
+  sounding together less than 15 % of the time) goes to one hand by register;
+  anything else gets a **moving dividing line**: at each moment the line is
+  pulled toward the gap between the low and high group of the notes 1.5 s
+  either side (or, for an oom-pah / stride left hand — bass, chord and melody
+  as three groups, the bass and chord taking turns — above the chord),
+  register decides when one hand plays alone, and a Viterbi pass
+  balances that pull against how far the line moves, each hand's stretch and
+  finger count, and how often two neighbouring chord notes at that interval
+  belong to different hands. Confidence is the cost margin to the cheapest path
+  that splits the moment's notes differently.
+
+Accuracy is measured with the local hand audit (`scripts/hand-audit/`,
+gitignored: two-staff scores whose staves are the answer). Change the engine
+only against it, across all files, never for one song.
+
+Since 2.0 a piano part shows its hands in two colours wherever it appears (the
+old Practice / Performance presentation modes and the moving split line are
+gone); the trained model below gives the final reading for one-stream parts.
 
 > [!IMPORTANT]
 > The engine has a version constant, `HAND_ENGINE_VERSION`.
 > `scripts/check-hand-engine-version.mjs` runs on every `dev` / `build` and
 > fails the build if the constant was not bumped after the algorithm changed —
-> so files carrying stale hand tags can be detected and re-analysed.
+> so files carrying stale hand tags can be detected and re-analysed. A stale
+> saved hand map keeps the notes the user moved by hand (`handsToRestore`);
+> only the computed ones are worked out again.
+
+## Trained hand model
+
+`src/utils/handModel.ts` is a small bidirectional recurrent network (GRU, 2
+layers, 64 hidden, 22 inputs per note, about 120,000 weights) that reads a
+one-stream piano part note by note, forwards and backwards, and gives each
+note a hand and a confidence. It runs after `assignHands`'s dividing line
+(`setSecondHandReader` in `handAssignment.ts`) and sees what the engine thinks
+of every note (`handModelFeatures.ts`), so it corrects the rules rather than
+replacing them. Staves from a notation export are never re-read.
+
+- **Weights** ship in `src/utils/handModelWeights.ts` (half precision, base64,
+  about 312 KB) and run in plain TypeScript: no download, no native module, the
+  same result on every system. The model's name is part of every cache key, so
+  a new model reads afresh.
+- **Training** happens offline on the developer's machine (PyTorch scripts,
+  not in the repo) on PDMX solo-piano scores marked public domain or CC0, two
+  staves flattened into one track and made as messy as real MIDI files. See
+  `THIRD_PARTY_LICENSES.md` → *Hand reader training data*. On music it never
+  learned from (578,205 notes) it puts 96.7 % of notes in the right hand,
+  against 90.5 % for the rules alone.
+- **Speed:** a long song takes too long to read on every open, so every
+  reading is cached (`handReadCache.ts`, saved with the settings) and the
+  Library is read once in the background a few seconds after start
+  (`practice/handPrescan.ts`, one song at a time in a worker, pausing while a
+  song plays).
+- **Where it's unsure** feeds the Lesson arranger: the least sure places
+  (`handCheck.ts`) are the passages the player is asked to check.
 
 ---
 
@@ -612,10 +759,15 @@ visibility are saved on the way in and restored on the way out; loading a
 song clears Focus.
 
 **What shows: one rule** (`isShown`, `src/utils/trackShown.ts`): eye on, not
-muted, and the soloed track when one is soloed. The piano roll, the keys lit
+muted, and the soloed track when one is soloed. The piano roll alone asks
+`isOnRoll`: the same rule, unless **Muted tracks stay on the roll** (Settings ›
+Playback, `mutedOnRoll`, off by default) is on — then mute only silences a
+track and its notes stay on the roll. `trackShown.ts` keeps its own copy of
+that setting (`syncMutedOnRoll`, set by the store's setter) for the drawing
+loop. Everywhere else — the keys lit
 during playback in all three engines (plus `showOnKeyboard`), Reflect on
-keyboard and Step Through (`src/utils/stepThrough.ts`) all use it, so they
-always agree. What sounds is mute and solo only — the eye never affects it, so
+keyboard and Step Through (`src/utils/stepThrough.ts`) — uses `isShown`, so a
+muted track never lights keys or lands a step. What sounds is mute and solo only — the eye never affects it, so
 a hidden track plays along as accompaniment without showing anywhere. Mute and
 solo never switch the eye itself (`setTrackMuted`, `muteGroup` only set
 `muted`); Focus is the one feature that sets both on purpose, and its hidden
@@ -641,6 +793,91 @@ listener.
 
 ---
 
+## Practice mode
+
+`src/practice/practiceMode.ts` turns the open song into a practice screen and
+back. Going in saves every track's mute / eye / lights, the keyboard size, the
+panels, tempo and key; leaving restores them exactly. Nothing in practice mode
+writes to the song: tempo, key, *Hands apart*, *Octave in* and the mix are
+practice-only state.
+
+The pieces, each in its own file with a small zustand store where the UI needs
+one:
+
+- **Listening** (`listen.ts`, `matcher.ts`): every key pressed is placed in the
+  song at the moment the music had reached and paired with the nearest unpaired
+  note of the same pitch close enough in time; otherwise it's extra, and an
+  unpaired note the song has passed is missed. `matcher.ts` is pure — no store,
+  no clock — and tested on its own.
+- **Waiting** (`waiting.ts`, `StepWaiter` in `matcher.ts`): the song plays up to
+  the next notes and holds there until all of them are down, in any order.
+- **Takes, sessions and history** (`take.ts`, `session.ts`,
+  `electron/practiceHistory.ts`): a take runs from Play (or a jump, or a loop
+  round) to a stop. Its numbers — never the sound — are kept per song in
+  `<userData>/practice/`, one small file per song plus an index keyed by the
+  song's place in the Library, so renames and moves in Orfeo only rewrite the
+  index. Songs moved outside Orfeo are found again by their notes
+  (`electron/movedSongs.ts`, `utils/songIdentity.ts`).
+- **Review and progress** (`review.ts`, `progress.ts`, `SessionPanel.tsx`): read
+  only from what history already keeps. Progress compares like with like —
+  the same way of playing, hand, level and waiting.
+- **Lighted keyboards** (`practiceLights.ts`): in practice mode only the
+  player's notes light, a moment early; outside it the keys show the song as it
+  sounds (`hooks/keyLightsOutput.ts`).
+- **Keyboards shorter than the song** (`keyboardReach.ts`): notes past the ends
+  are counted and never waited for, or moved an octave in.
+
+A song is a **lesson** when its piano is two tracks, one per hand, and the hands
+carry the approved mark (`ORFEO_HANDS_APPROVED`, `utils/handMetadata.ts`). `currentSongPractice()` reads that state;
+`scanReady.ts` and `sameSong.ts` fill the practice queue with one version of
+each ready song.
+
+---
+
+## Lesson arranger and lesson versions
+
+`src/components/LessonArranger/` is the UI; the decisions are pure functions in
+`src/practice/lessonArranger.ts` (which step a song needs, and the song as it
+would be after step 1's choices). The steps: the piano part (which tracks, a
+sound fixed, tracks joined), the hands (`arrangerHands.ts`: the least sure
+places, looped one by one on the main piano roll), listening through
+(`listenThrough.ts`), and Ready.
+
+- **Originals are never changed.** Everything saves through the same
+  `_ORFEO_vN` path as the Note Editor.
+- **Arranged versions** (`arranger.ts`, `arrangeSong.ts`, `rebuildSave.ts`):
+  *Simple piano* and *Melody on top* are rebuilt from the band, always from the
+  original, and saved as their own lesson files marked with `ORFEO_ARRANGED`.
+  `songVersions.ts` switches between versions in practice mode, keeping the
+  place by bar. A song whose playing tracks are all piano (`pianoAlone`) offers
+  no arranged versions: they're arranged from other instruments.
+- **Checks before a lesson** (`songCheck.ts`, `timingCheck.ts`): plain rules a
+  musician would use (duplicate tracks, impossible re-strikes, chopped notes, a
+  drifting tempo, a wrong metre). None blocks practising.
+- **Edit the lesson** (`lessonEdit.ts`, `NoteEditor/LessonEditSection.tsx`):
+  notes, hands, fingering, tempo and key in one place; Save makes one new
+  version that is still a lesson, Cancel puts everything back.
+
+---
+
+## Score and fingering
+
+- **MIDI to score** (`src/notation/score.ts`): note places are read in beats, so
+  tempo changes don't matter; swing written straight, triplets, held notes as a
+  second voice, and *As written* / *Simplified* quantising. Pure and tested.
+- **Drawing** (`src/notation/draw.ts`, VexFlow): one system per line, both
+  hands braced. `fitPage` gives each line only the room its own notes need and
+  scales the page to fit. A chord's finger numbers stand in one row above (right
+  hand) or below (left hand) the notes.
+- **Fingering** (`src/utils/fingering.ts`): the player's numbers are saved in
+  the song as `ORFEO_FINGERS` without making a new version. **Suggested
+  fingering** (`practice/suggestFingering.ts`, off by default) is a
+  shortest-path search over every possible finger per note, weighted by the
+  ergonomic rules of Parncutt et al. (1997); suggestions are never saved and
+  always lose to the player's own numbers.
+
+---
+
 ## Export to audio
 
 Library right-click → `ExportAudioDialog` → `exportToAudio` (`src/audio/exportAudio.ts`),
@@ -656,6 +893,13 @@ behind the `exportAudioEnabled` setting.
   active loop region. `ExportChannel.volume` is the engines' channel
   multiplier (fader, or fader ÷ the first song CC7 — `volumeRatio`). A future
   keyboard recording only has to arrive as a parsed song.
+  **Notes outside 0–127 differ per sound, and have always done so live**: the
+  Studio synth drops them (spessasynth_core returns for `midiNote > 127 ||
+  midiNote < 0`), the Native engine moves them to the nearest end
+  (`transpose_note`, `native/orfeo-audio/src/engine.rs`). Export follows whichever
+  sound it is about to play with (`OutOfRange`, chosen in `exportAudio.build`),
+  because "as I hear it" promises that sound. One shared rule for both engines
+  would change live playback, so it is a separate decision.
 - **Studio** — `renderStudio` (`exportStudio.ts`): a fresh
   `SpessaSynthProcessor` (spessasynth_core, never the live synth;
   `exportStudioSynth.ts`) fed the events in 128-frame blocks (block size
@@ -669,8 +913,15 @@ behind the `exportAudioEnabled` setting.
   its own note-on (sustain pedal followed) plus a 4 s lead-in for the
   reverb, sets the reverb's and chorus's modulation phase to where it would
   be at that sample, and `joinSections` blends the joins over 50 ms — joins
-  match a one-go render to below −60 dB. If a worker fails it falls back to
-  one go on the page. Imported on demand to keep spessasynth out of the
+  match a one-go render to below −60 dB. A worker that fails (`onerror`; `onclose`
+  is also wired, for runtimes that report a worker ending — Chromium's dedicated
+  workers don't) ends the sections and the whole song goes through in one go on the page;
+  `RenderNotes` carries that (`singlePass`, `sectionsFailedWith`) so the dialog
+  can say *Exporting (single pass)* instead of a bar that slows down for no
+  visible reason, and `renderOutcome` (`exportAudio.ts`) keeps three answers
+  apart: cancelled, audio, failed-with-a-reason. The worker constructor sits in
+  `exportStudioWorkerCtor.ts`, the only place Vite's `?worker&inline` syntax
+  appears, so the renderer itself is loadable by `npm test`. Imported on demand to keep spessasynth out of the
   startup bundle.
 - **Native** — `render_offline` (`native/orfeo-audio/src/offline.rs`): a fresh
   FluidSynth through the same parts as the live audio thread (CC7 × strip,
@@ -681,12 +932,22 @@ behind the `exportAudioEnabled` setting.
   MessagePort only transfers ports). Keep `offline.rs` in step with the
   audio thread's mix.
 - **Finishing** — `exportEncode.ts`: from the first sound to 2 s after the
-  last note-off, peak-normalised to −1 dBFS. WAV 44.1 kHz/16-bit/stereo PCM;
+  last note-off, peak-normalised to −1 dBFS but **raised by at most +20 dB**
+  (`MAX_BOOST_DB`), and a whole file peaking below −54 dBFS (`MIN_USABLE_PEAK`)
+  is refused as `ExportError('quiet')` — levelling that up would only raise the
+  noise floor, and the two answers need different sentences in the dialog. WAV 44.1 kHz/16-bit/stereo PCM;
   MP3 320 kbps CBR 44.1 kHz stereo (LAME compiled to WebAssembly, `wasm-media-encoders`),
   encoded a second of audio at a time so the page keeps breathing.
 - **Saving** — IPC `export:save` writes `<library>/Orfeo/Exports/<name>`
   (`exportsDir`; no library → the Music folder, `Orfeo/Exports`) with `wx`, the next
-  free `… (2)` name on a clash (`nextFreeName`).
+  free `… (2)` name on a clash (`nextFreeName`). The name is always one plain file
+  name inside that folder: `safeExportName`/`safeExportPath` (`electron/exportName.ts`)
+  cut either separator away, drop characters Windows refuses, prefix reserved
+  device names (`CON`, `NUL`, `COM1`…), and then check the result is still under
+  `Exports` — that check is not redundant with the cutting, it is what turns any
+  later change there into a loud error. The same file-name habit is missing from
+  the other `fs:` handlers; making it a rule across them is tracked as its own
+  task, not folded into this one.
 
 ---
 
@@ -703,18 +964,21 @@ frame. Scope (which tracks spawn effects) and colour are user settings.
 
 ## Auto-update
 
-`electron-updater`, wired in `electron/main.ts`, gated on
-`process.platform === 'win32'` (`supportsAutoUpdate`).
+`electron-updater`, wired in `electron/main.ts`. `updateMode` is decided once:
+`'auto'` for the installed Windows build, `'store'` for the Microsoft Store
+version, and `'manual'` for portable, macOS, Linux and dev.
+
+In `'manual'` mode nothing is downloaded in-process: one look at GitHub at launch
+(`update:new-version`, `src/utils/newRelease.ts`) lights a dot on the update
+button, which opens the download page.
 
 <details>
 <summary><b>Why Windows only</b></summary>
 
-`electron-updater` assumes the running app was built and published through the
-**same** pipeline as the update feed it checks. Community-built macOS/Linux
-binaries are not — pointing their updater at Orfeo's official GitHub release
-feed would either offer an "update" that does not match how the binary was
-built, or silently never fire. On those platforms the Settings "Check for
-updates" button opens the Releases page instead. Full detail in
+On macOS, `electron-updater` can only replace an app signed with an Apple
+Developer ID, which the ad-hoc signed Mac builds aren't. On Linux it could only
+update the AppImage, not the `.deb` or `.rpm`, and those builds are still
+experimental. Full detail in
 [CONTRIBUTING.md → Releases and auto-update](CONTRIBUTING.md#releases-and-auto-update).
 
 </details>
@@ -740,6 +1004,58 @@ component hardcodes English names.
 
 ---
 
+## Translations
+
+A language can be chosen once enough of it is translated on Weblate. The rules,
+the downloading and the screens are separate pieces:
+
+```text
+src/i18n/readiness.ts      The rules: READY_SHARE (80 %), COUNT_MACHINE_DRAFTS,
+                           percentOf / isReadyNow / isReady / isCheckedReady,
+                           the status of each language and which to download.
+src/i18n/updates.ts        checkTranslations: at start-up and whenever Settings ›
+                           Language opens, at most one read an hour; Download
+                           now / Wait.
+src/i18n/validateCatalog.ts  Checks a downloaded catalog before it is used.
+src/i18n/languageNames.ts  Each language's name; menuItems.ts builds the menu list.
+src/i18n/translations.json Bundled snapshot of the record (see below).
+src/utils/i18n.ts          t(); the language is chosen once at start-up from the
+                           saved choice, downloaded words first. "Follow system"
+                           is the saved choice SYSTEM.
+electron/translations.ts   Main process: Weblate API, the record on the stats
+                           branch, downloads into <userData>/translations, and
+                           the start-up snapshot handed to the renderer over
+                           synchronous IPC (so the first paint is already in
+                           the right language).
+src/components/Settings/defs/language.tsx   Settings › Language.
+src/components/Transport/LanguageSwitcher.tsx  The menu under the logo.
+tools/stats/translations.py  Daily record on the stats branch (a step of the
+                           Stats workflow, run once, on main).
+scripts/i18n-ready.mjs     `npm run i18n:ready`, at release: writes the
+                           shipped words (src/i18n/shipped/, checked texts
+                           only, read by src/i18n/catalogs.ts) from Weblate
+                           (src/i18n/locales/ is Weblate's own copy with the
+                           machine drafts, never read by the app or written
+                           here) and the bundled
+                           snapshot in the same run (rules in
+                           src/i18n/releaseWords.ts), so the snapshot's age of
+                           each language's words is the age of the words that
+                           ship.
+```
+
+Two rules matter:
+
+- **Once ready, always ready.** A language that has reached the share keeps its
+  `readySince` in the record (or its code in the local seen-ready list), so a
+  later dip in the percentage, or being offline, never takes it away. That
+  lasting record counts **checked texts only** (`isCheckedReady`).
+- **Machine drafts don't count.** `COUNT_MACHINE_DRAFTS = false`: drafts
+  ("needs editing" on Weblate) are suggestions for translators only and never
+  make a language ready. Effect names (Chorus, Reverb, Compressor, Limiter) and Master are
+  plain strings, not `t`, so they stay in English in every language.
+
+---
+
 ## Build and packaging
 
 | Stage | Tool | Output |
@@ -757,6 +1073,6 @@ into the output. Full command reference and the release procedure are in
 ### Related documents
 
 - [CONTRIBUTING.md](CONTRIBUTING.md) — setup, build commands, release process
-- [INSTALLATION.md](INSTALLATION.md) — installer vs. portable, where data lives
+- [INSTALLATION.md](INSTALLATION.md) — downloads for each system, where data lives
 - [SHORTCUTS.md](SHORTCUTS.md) — every keyboard and mouse gesture
 - [CHANGELOG.md](CHANGELOG.md) — technical release history

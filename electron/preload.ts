@@ -27,13 +27,25 @@ contextBridge.exposeInMainWorld('electronAPI', {
   // Prefs
   getPrefs:           () => ipcRenderer.invoke('prefs:get'),
   setPrefs:           (data: any) => ipcRenderer.invoke('prefs:set', data),
+  setLanguage:        (code: string) => ipcRenderer.invoke('language:set', code),
+  i18nBoot:           () => ipcRenderer.sendSync('i18n:boot'),
+  i18nRefresh:        (force?: boolean) => ipcRenderer.invoke('i18n:refresh', force),
+  i18nDownload:       (code: string) => ipcRenderer.invoke('i18n:download', code),
+  i18nRememberReady:  (codes: string[]) => ipcRenderer.invoke('i18n:remember-ready', codes),
+  i18nDev:            (overrides: unknown) => ipcRenderer.invoke('i18n:dev', overrides),
   // Library
   openFolder:         () => ipcRenderer.invoke('dialog:openFolder'),
   scanMidiFolder:     (path: string) => ipcRenderer.invoke('fs:scanMidiFolder', path),
+  originalOf:         (path: string) => ipcRenderer.invoke('library:originalOf', path),
+  findMovedSongs:     (wanted: string[], library: string[], dryRun?: boolean) => ipcRenderer.invoke('library:findMoved', wanted, library, dryRun),
+  versionsOf:         (path: string) => ipcRenderer.invoke('library:versionsOf', path),
+  removeVersion:      (path: string) => ipcRenderer.invoke('library:removeVersion', path),
   getDemoFolder:      () => ipcRenderer.invoke('app:getDemoFolder'),
+  readLicenses:       () => ipcRenderer.invoke('app:readLicenses'),
   loadMidiFromPath:   (path: string) => ipcRenderer.invoke('fs:loadMidiFromPath', path),
   saveExport:         (songPath: string, libraryFolder: string | null, fileName: string, bytes: Uint8Array) => ipcRenderer.invoke('export:save', songPath, libraryFolder, fileName, bytes),
   statFiles:          (paths: string[]) => ipcRenderer.invoke('fs:statFiles', paths),
+  checkLyrics:        (paths: string[]) => ipcRenderer.invoke('lyrics:check', paths),
   // MIDI Editor
   saveFileDialog:     (opts: any) => ipcRenderer.invoke('dialog:saveFile', opts),
   saveMidiEditor:     (payload: any) => ipcRenderer.invoke('editor:save', payload),
@@ -47,6 +59,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
   deleteLibraryFolder: (libraryFolder: string, name: string) => ipcRenderer.invoke('fs:deleteLibraryFolder', libraryFolder, name),
   renameLibraryFile: (filePath: string, newName: string) => ipcRenderer.invoke('fs:renameLibraryFile', filePath, newName),
   getFileLog:  (filePath: string) => ipcRenderer.invoke('fileinfo:getLog', filePath),
+  practiceLoad: (song: string) => ipcRenderer.invoke('practice:load', song),
+  practiceSave: (song: string, data: unknown) => ipcRenderer.invoke('practice:save', song, data),
+  practiceForget: (song: string) => ipcRenderer.invoke('practice:forget', song),
+  practiceSaveCsv: (name: string, text: string) => ipcRenderer.invoke('practice:saveCsv', name, text),
   logFileEvent: (filePath: string, type: string, summary: string) => ipcRenderer.invoke('fileinfo:logEvent', filePath, type, summary),
   listFileVersions: (filePath: string) => ipcRenderer.invoke('fileinfo:listVersions', filePath),
   moveLibraryFiles: (filePaths: string[], libraryFolder: string, destFolderName: string | null) => ipcRenderer.invoke('fs:moveLibraryFiles', filePaths, libraryFolder, destFolderName),
@@ -57,10 +73,25 @@ contextBridge.exposeInMainWorld('electronAPI', {
   showMessageBox:      (opts: any)    => ipcRenderer.invoke('dialog:messageBox', opts),
   confirmClose:        ()             => ipcRenderer.invoke('app:confirm-close'),
   setFullScreen:       (value: boolean) => ipcRenderer.invoke('window:setFullScreen', value),
-  onSaveBeforeClose:   (fn: () => void) => ipcRenderer.on('app:save-before-close', () => fn()),
+  // answers main at once ("heard"), so a close is never mistaken for a stuck page
+  // while an unsaved-changes question is open (electron/main.ts, CLOSE_ANSWER_MS)
+  onSaveBeforeClose:   (fn: () => void) => ipcRenderer.on('app:save-before-close', () => { ipcRenderer.send('app:close-heard'); fn() }),
   offSaveBeforeClose:  ()             => ipcRenderer.removeAllListeners('app:save-before-close'),
   // Drag-and-drop file import
   getPathForFile:     (file: File) => webUtils.getPathForFile(file),
+  // Open with Orfeo: a song double-clicked in the system
+  takeOpenWithFile:   () => ipcRenderer.invoke('openWith:take'),
+  onOpenWithFile:     (fn: (filePath: string) => void) => { ipcRenderer.removeAllListeners('app:open-file'); ipcRenderer.on('app:open-file', (_e, filePath) => fn(filePath)) },
+  simulateOpenWith:   (filePath: string) => ipcRenderer.invoke('openWith:simulate', filePath),
+  setHandModel:       (on: boolean) => ipcRenderer.invoke('hands:model', on),
+  handReadsLoad:      () => ipcRenderer.invoke('handReads:load'),
+  handReadsAdd:       (readings: [string, string][], done: string[]) => ipcRenderer.invoke('handReads:add', readings, done),
+  handReadsForget:    () => ipcRenderer.invoke('handReads:forget'),
+  resetSettings:      (opts: { keyboards: boolean }) => ipcRenderer.invoke('reset:settings', opts),
+  resetLibrary:       (parts: string[]) => ipcRenderer.invoke('reset:library', parts),
+  devFreshWindow:     () => ipcRenderer.invoke('dev:freshWindow'),
+  devIsFreshWindow:   () => ipcRenderer.invoke('dev:isFreshWindow'),
+  saveHandShare:      (name: string, bytes: Uint8Array) => ipcRenderer.invoke('hands:saveShare', name, bytes),
   copyMidiToLibrary:  (sourcePath: string, libraryFolder: string) => ipcRenderer.invoke('fs:copyMidiToLibrary', sourcePath, libraryFolder),
   // Foreign format import cache
   getCachedImport:    (sourcePath: string, cachePath: string) => ipcRenderer.invoke('fs:getCachedImport', sourcePath, cachePath),
@@ -76,6 +107,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   // Auto-update (GitHub Releases)
   getUpdateInfo:      () => ipcRenderer.invoke('update:info'),
   checkForUpdates:    () => ipcRenderer.invoke('update:check'),
+  getNewVersion:      () => ipcRenderer.invoke('update:new-version'),
   installUpdate:       () => ipcRenderer.invoke('update:install'),
   onUpdateStatus:      (fn: (data: any) => void) => ipcRenderer.on('update:status', (_e, data) => fn(data)),
   offUpdateStatus:     () => ipcRenderer.removeAllListeners('update:status'),
@@ -87,6 +119,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   // App zoom (Ctrl +/−/0)
   getZoom:             () => ipcRenderer.invoke('zoom:get'),
   setZoom:             (percent: number) => ipcRenderer.invoke('zoom:set', percent),
+  setFitToWindow:      (on: boolean) => ipcRenderer.invoke('zoom:fit', on),
   onZoomChanged:       (fn: (data: { percent: number; capped: boolean }) => void) => {
     const wrapped = (_e: unknown, data: any) => fn(data)
     zoomListeners.set(fn, wrapped)

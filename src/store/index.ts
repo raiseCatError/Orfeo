@@ -1,7 +1,8 @@
+import { DEFAULT_SCORE_OPTIONS, readScoreOptions, type ScoreOptions } from '../notation/scoreOptions'
 import { create } from 'zustand'
 import type {
   ParsedMidi, ParsedTrack, PlaybackState, TrackState,
-  KeyboardSize, KeyboardMode, NoteNaming, Accidentals, ChordEvent, TranscriptEntry, LibraryFile, HitEffectPattern, SoundfontId,
+  KeyboardSize, KeyboardMode, NoteNaming, SargamScript, Accidentals, ChordEvent, TranscriptEntry, LibraryFile, HitEffectPattern, SoundfontId,
   ChordNamingStyle, ChordTrackingMode, ChordFollowSubMode, ChordReadingMode, TapSession, SettingsGroupId,
 } from '../types'
 import type { DetectedKey } from '../utils/keyDetection'
@@ -9,6 +10,9 @@ import type { ForeignFormat } from '../utils/foreignFormatImport'
 import type { ProgressionVoicing } from '../utils/voiceLeading'
 import { detectKeyFromTracks, parseKeySignature } from '../utils/keyDetection'
 import { isKeyboardInstrument } from '../utils/gmInstruments'
+import { currentLanguage, hasWords } from '../utils/i18n'
+import { withLanguageInUse } from '../i18n/menuItems'
+import { checkTranslations } from '../i18n/updates'
 import { parseMidiBuffer } from '../utils/midiParser'
 import { songKey as computeSongKey } from '../utils/songIdentity'
 import { applyTempoCorrection, sanitizeCorrections, correctionToSong, correctionToFile, type SongTempoCorrection } from '../utils/tempoCorrection'
@@ -17,13 +21,32 @@ import { TRUST_VERSION, type TrustResult } from '../utils/tempoTrust'
 import { velocityDropRatio, suggestCompressorPreset } from '../utils/velocityAnalysis'
 import { applyHandColors, isHex, handHex, followedHandColor, DEFAULT_HAND_LH, DEFAULT_HAND_RH } from '../utils/handPalette'
 import { HAND_ASSIGN_GROUPS, focusRole } from '../utils/keyboardGroups'
+import type { TrackBaseline } from '../utils/unsavedChanges'
+import type { LyricsEntry } from '../utils/lyricsScan'
+import { addTag, renameTag, deleteTag, setSongsTag, remapSongTags, restoreTagState, type TagState } from '../utils/libraryTags'
+import { restoreFrame, type Frame } from '../utils/settingsFrame'
+import { explorerScaleInRange } from '../utils/explorerScale'
+import { DEFAULT_QUEUE_VIEWS, restoreQueueViews, type QueueViews } from '../utils/queueView'
+import { addToQueue, removeFromQueue, moveInQueue, followOpenSong, remapQueue, restoreQueue, EMPTY_QUEUE, QUEUE_END_ACTIONS, type QueueState, type QueueEndAction } from '../utils/practiceQueue'
+import { clampLibraryWidth, LIBRARY_MIN_WIDTH } from '../utils/libraryWidth'
+import { PIANO_RANGES, viewOfRange, isPortableSize, clampOctave, type KeyView } from '../utils/keyLayout'
+import { toursFromPrefs, type TourId, type ToursSeen } from '../utils/tours'
+import { syncMutedOnRoll } from '../utils/trackShown'
 
 // ── Focus mode: every track's mute + eye from just before Focus went on, so
 // the second click puts back exactly what you had. Null while Focus is off.
 let _focusSnapshot: Map<number, { muted: boolean; visible: boolean }> | null = null
+// ── Practice mode: every track's mute, eye and solo from just before it
+// started, put back exactly when it ends (practice/practiceMode.ts) ──
+let _practiceSnapshot: Map<number, { muted: boolean; visible: boolean; solo: boolean }> | null = null
 
 // Only these groups light up the piano keyboard
 const KEYBOARD_DISPLAY_GROUPS = new Set(['piano', 'chromatic', 'organ'])
+
+/** flow: the steps this song goes through, by id (1 piano part, 2 hands, 3 listen,
+ *  4 ready), shown numbered 1, 2, 3… in that order; set when the arranger opens
+ *  on a song, kept through its saves and the trips to the Note Editor (17. 12.) */
+export interface LessonArrangerUi { open: boolean; from: 'practice' | 'editor' | 'library'; back: boolean; folded: boolean; listening: boolean; flow: number[] | null }
 
 interface OrfeoStore {
   midi: ParsedMidi | null
@@ -56,6 +79,18 @@ interface OrfeoStore {
   muteGroup: (group: string, muted: boolean) => void
 
   keyboardSize: KeyboardSize
+  // ── Portable keyboards (25/37/49 keys): offered only while this is on;
+  // their range moves by keyboardOctave (the octave ‹ › buttons). keyView and
+  // keyViewLo/Hi are what the keyboard and piano roll draw right now: during a
+  // size or octave change they glide there (utils/keyView.ts). ──
+  portableKeyboards: boolean
+  setPortableKeyboards: (on: boolean) => void
+  keyboardOctave: number
+  setKeyboardOctave: (octave: number) => void
+  lastStandardSize: KeyboardSize
+  keyView: KeyView
+  keyViewLo: number
+  keyViewHi: number
   keyboardMode: KeyboardMode
   activeKeys: Set<number>
   // ── Keys held down on a hardware MIDI keyboard right now (useMidiInput) —
@@ -74,6 +109,9 @@ interface OrfeoStore {
   appTheme: AppTheme
   showBarNumbers: boolean
   setNoteNaming: (naming: NoteNaming) => void
+  // Sargam: where Sa sits ('auto' = the song's key as heard, or a pitch class 0–11 set by hand) and the script
+  sargam: { sa: 'auto' | number; script: SargamScript }
+  setSargam: (p: Partial<{ sa: 'auto' | number; script: SargamScript }>) => void
   setAccidentals: (accidentals: Accidentals) => void
   setZoomLevel: (zoom: number) => void
   setAppTheme: (theme: AppTheme) => void
@@ -125,6 +163,14 @@ interface OrfeoStore {
   setTrackPanelOpen: (open: boolean) => void
   setSettingsOpen: (open: boolean) => void
   setSettingsPanelOpen: (open: boolean) => void
+  // the left panel's tab; in the store so a tour can show Setup or the Library
+  drawerTab: 'library' | 'settings'
+  setDrawerTab: (tab: 'library' | 'settings') => void
+  // the two tours for a new install (utils/tours.ts); which one is running, not saved
+  toursSeen: ToursSeen
+  tourActive: TourId | null
+  startTour: (id: TourId) => void
+  endTour: () => void
 
   chordExplorerOpen: boolean
   chordExplorerMinimized: boolean
@@ -155,11 +201,26 @@ interface OrfeoStore {
   setLockedChordModalOpen: (open: boolean) => void
   mixerOpen: boolean
   setMixerOpen: (open: boolean) => void
-  // Snapshot of volume/pan/chorus/reverb as loaded from the file — diffed
-  // against live `tracks` values on mixer close to detect unsaved changes.
-  mixerBaseline: Record<number, { volume: number; pan: number; chorus: number; reverb: number }>
+  // Snapshot of each track as loaded from the file — diffed against live
+  // `tracks` values to detect unsaved changes (Mixer close, closing Orfeo).
+  mixerBaseline: TrackBaseline
   midiEditorOpen: boolean
   setMidiEditorOpen: (open: boolean) => void
+  // The Lesson arranger (components/LessonArranger): the Playback Editor's other
+  // body. Open across the song's reload after every save; closing the window closes it.
+  /** from: where it was opened; back: come back to the arranger when the Note
+   *  Editor closes (Fix); folded: shrunk to the place-by-place bar over the roll;
+   *  listening: step 3, shrunk to the Listen strip (practice/listenThrough.ts) */
+  lessonArranger: LessonArrangerUi
+  setLessonArranger: (patch: Partial<LessonArrangerUi>) => void
+  // Places whose hands you've said are right, per song (songKey → each place's
+  // start in ms): kept, so "4 of 15" is still there tomorrow (7. 12.)
+  handsHeard: Record<string, number[]>
+  setHandsHeard: (key: string, starts: number[]) => void
+  // Lessons Orfeo arranged whose one-time notice (check the hands, how to fix
+  // one) you've seen in practice mode: "mode|original path" (16. 12.)
+  lessonNoticeSeen: string[]
+  setLessonNoticeSeen: (keys: string[]) => void
   pendingImportedFile: {
     sourcePath: string;
     format: ForeignFormat;
@@ -178,6 +239,13 @@ interface OrfeoStore {
   setPresentationMode: (v: boolean) => void
   noteEditorEnabled: boolean
   setNoteEditorEnabled: (v: boolean) => void
+  // Settings › Practice › Practice mode (dev mode only until 2.0)
+  practiceModeEnabled: boolean
+  setPracticeModeEnabled: (v: boolean) => void
+  practiceSummaryEnabled: boolean          // practice mode: a few words on how it went, after playing
+  scoreOptions: ScoreOptions               // practice mode: how the score is written and looks (Settings › Score)
+  setScoreOptions: (patch: Partial<ScoreOptions>) => void
+  setPracticeSummaryEnabled: (v: boolean) => void
   // ── Tempo/Key save — off by default. When on, changing BPM/transpose from
   // the loaded file's own values offers a "Save changes" button in the
   // header that bakes them into a new versioned file (see TopBar.tsx). ────
@@ -215,7 +283,8 @@ interface OrfeoStore {
   // Quick Settings' gear icons / Open settings button / Ctrl + , ──────────
   settingsWindowOpen: boolean
   settingsWindowGroup: SettingsGroupId
-  openSettingsWindow: (group?: SettingsGroupId) => void
+  settingsWindowTab: string | null          // a tab to open on (its key), if any
+  openSettingsWindow: (group?: SettingsGroupId, tab?: string) => void
   closeSettingsWindow: () => void
   // ── Saved: has Samples ever been used? The first time it's chosen from
   // Quick Settings, the Settings window opens on Audio to show the loading. ─
@@ -246,9 +315,29 @@ interface OrfeoStore {
   noteEditorToolbarX: number
   noteEditorToolbarY: number
   setNoteEditorToolbarPos: (x: number, y: number) => void
+  // Where the Explorers were last dragged to; null until they are
+  explorerPositions: { chord: { x: number; y: number } | null; scale: { x: number; y: number } | null }
+  setExplorerPosition: (which: 'chord' | 'scale', pos: { x: number; y: number }) => void
+  // How big the Explorers are drawn when set by their corner (85–100 %)
+  explorerScales: { chord: number; scale: number }
+  setExplorerScale: (which: 'chord' | 'scale', scale: number) => void
+  // Where the Settings window was last placed and how big (screen px); null until it's moved or resized
+  settingsWindowFrame: Frame | null
+  setSettingsWindowFrame: (f: Frame | null) => void
+  // How the top bar shows the tempo: beats per minute, or speed in percent of the song's own
+  tempoDisplay: 'bpm' | 'percent'
+  setTempoDisplay: (v: 'bpm' | 'percent') => void
   noteEditorSoloTrackIndex: number | null
   preSoloTrackVisibility: boolean[] | null
-  soloTrackForEdit: (index: number, opts?: { keepPlayhead?: boolean }) => void
+  // Checking the hands place by place in the Lesson arranger (utils/handCheck.ts):
+  // which track and which place. Session only.
+  handCheck: { track: number; index: number } | null
+  // bumped when "The hands are right" changes the passages
+  handCheckRev: number
+  // `also`: tracks edited together with it (the song's two piano tracks, practice/pianoSet.ts)
+  soloTrackForEdit: (index: number, opts?: { keepPlayhead?: boolean; also?: number[] }) => void
+  // every track the Note Editor is editing (index first, then `also`); null when none
+  noteEditorSoloTracks: number[] | null
   unsoloTrackForEdit: () => void
   noteEditorWalkthroughSeen: boolean
   setNoteEditorWalkthroughSeen: (v: boolean) => void
@@ -331,6 +420,50 @@ interface OrfeoStore {
 
   hideDemoFolder: boolean
   setHideDemoFolder: (v: boolean) => void
+  openWithAddsToLibrary: boolean
+  setOpenWithAddsToLibrary: (v: boolean) => void
+  // Library lyrics mark (Settings › Show files with lyrics) and its remembered check results
+  showLyricsMark: boolean
+  showLanguageSwitcher: boolean
+  setShowLanguageSwitcher: (v: boolean) => void
+  menuLanguages: string[]
+  setMenuLanguages: (codes: string[]) => void
+  translationUpdates: 'download' | 'wait'
+  setTranslationUpdates: (v: 'download' | 'wait') => void
+  setShowLyricsMark: (v: boolean) => void
+  lyricsIndex: Record<string, LyricsEntry>
+  setLyricsEntries: (entries: ({ path: string } & LyricsEntry)[]) => void
+  clearLyricsIndex: () => void
+  // Library tags (Settings › Tags; see utils/libraryTags.ts)
+  libraryTags: string[]
+  songTags: Record<string, string[]>
+  pinnedTags: string[]
+  addLibraryTag: (name: string) => boolean
+  renameLibraryTag: (from: string, to: string) => boolean
+  deleteLibraryTag: (tag: string) => void
+  setSongsTag: (paths: string[], tag: string, on: boolean) => void
+  setPinnedTags: (pinned: string[]) => void
+  // Practice queue (Settings › Practice queue; see utils/practiceQueue.ts)
+  queueEnabled: boolean
+  setQueueEnabled: (v: boolean) => void
+  queue: QueueState
+  setQueue: (q: QueueState) => void
+  queueAdd: (paths: string[]) => void
+  queueRemove: (path: string) => void
+  queueMove: (from: number, to: number) => void
+  queueClear: () => void
+  /** takes out these songs only (Clear in a view clears what it shows) */
+  queueRemoveMany: (paths: string[]) => void
+  /** a song's new version takes its place (and its position) in the playlist */
+  queueReplace: (oldPath: string, newPath: string) => void
+  queueEndAction: QueueEndAction
+  // which songs of the one playlist each mode shows (utils/queueView.ts)
+  queueViews: QueueViews
+  setQueueView: <M extends keyof QueueViews>(mode: M, view: QueueViews[M]) => void
+  setQueueEndAction: (a: QueueEndAction) => void
+  songEndedAt: number         // set when a song plays to its end (not on Stop), for the queue
+  libraryWidth: number        // the Library tab's chosen width (dragging the panel's edge; utils/libraryWidth.ts)
+  setLibraryWidth: (w: number) => void
 
   // ── Blinks the Library refresh icon after any resave (foreign-import save,
   // MidiEditor save, Note Editor save) — cleared once the user clicks refresh.
@@ -367,6 +500,9 @@ interface OrfeoStore {
   unhideLibraryFile: (path: string) => void
   showHiddenLibraryFiles: boolean
   setShowHiddenLibraryFiles: (v: boolean) => void
+  // Library rows as "Song — Artist", sorted by song. Display only: files keep their names
+  librarySongFirst: boolean
+  setLibrarySongFirst: (v: boolean) => void
   remapLibraryPaths: (pairs: { oldPath: string; newPath: string }[]) => void
   lastFolderOf: Map<string, string | null>
   setLastFolderOf: (map: Map<string, string | null>) => void
@@ -387,14 +523,20 @@ interface OrfeoStore {
   // ── Focus on/off for the loaded song (see focusRole, utils/keyboardGroups.ts) ──
   setTrackMuteFilter: (filtered: boolean) => void
   focusActive: boolean
+  // ── Practice mode's tracks: the piano alone, your part silent but shown,
+  // the band muted and hidden; off puts every track back (practice/practiceMode.ts)
+  practiceActive: boolean
+  setPracticeTracks: (on: boolean, hands?: Record<number, 'L' | 'R'>) => void
+  // practice mode: show a band keyboard's notes on the piano roll (TrackState.practiceOnRoll)
+  setPracticeOnRoll: (index: number, on: boolean) => void
+  // the hand you practise is silent (unless you hear it too); the other is heard
+  setPracticeSound: (hand: 'L' | 'B' | 'R', hearMine: boolean) => void
   // Mute is sound only; what shows on the roll and keyboard is the eye (visible)
   setTrackMuted: (index: number, muted: boolean) => void
 
   settingsGroupsCollapsed: Record<string, boolean>
   setSettingsGroupCollapsed: (id: string, collapsed: boolean) => void
 
-  showHandLabels: boolean
-  setShowHandLabels: (v: boolean) => void
 
   // ── Reflect piano roll on keyboard (paused/scrubbing only) — a testing aid
   // so chord-hunting doesn't need a manual "Show on keyboard" every time.
@@ -426,6 +568,33 @@ interface OrfeoStore {
   // measurement loop runs — zero overhead when the feature is off).
   keyboardTopY: number | null
   setKeyboardTopY: (y: number | null) => void
+  // Height of the small (25 / 37 / 49-key) floating keyboard window while one
+  // is open, for the room the piano roll leaves under its Playbar
+  // (components/Keyboard/SmallKeyboardSpace.tsx); null otherwise
+  floatKeyboardH: number | null
+  setFloatKeyboardH: (h: number | null) => void
+  // Practice mode decides the playbar for itself (practice/practiceMode.ts):
+  // never in Split (the notes fall straight onto the keyboard), its own switch
+  // in the piano roll view. Null outside practice mode: playbarVisible rules.
+  practicePlaybar: boolean                 // the switch, kept with the settings
+  setPracticePlaybar: (v: boolean) => void
+  practiceFingering: boolean               // finger numbers on the piano roll in practice mode
+  fingerHints: boolean                     // suggested fingering where you haven't set your own (practice/fingerHints.ts)
+  setFingerHints: (v: boolean) => void
+  handsApart: boolean                      // practice mode: where the hands meet, notes moved an octave apart while practising (practice/handsApart.ts); the song never changes
+  setHandsApart: (v: boolean) => void
+  octaveIn: boolean                        // practice mode: notes of your part beyond your keyboard's keys are asked for an octave in, where your keys reach (practice/listen.ts); off: not waited for
+  setOctaveIn: (v: boolean) => void
+  /** the same song with other notes (Hands apart): tracks, mix, place, loop and tempo all stay */
+  swapSongNotes: (midi: ParsedMidi) => void
+  handSize: 'small' | 'medium' | 'large'   // for suggested fingering: how far the hand reaches
+  footerChord: 'toPlay' | 'youPlay'        // practice mode's footer: the chord to play next, or the one in the keys you hold
+  setFooterChord: (v: 'toPlay' | 'youPlay') => void
+  toPlayShows: 'chords' | 'notes'          // practice mode's TO PLAY: the song's chords, or every note of your part
+  setToPlayShows: (v: 'chords' | 'notes') => void
+  setHandSize: (v: 'small' | 'medium' | 'large') => void
+  setPracticeFingering: (v: boolean) => void
+  playbarOverride: boolean | null
 
   // ── Note-hit visual effects (Phase 2) — additive layer on top of the
   // existing lightKey() glow; off by default.
@@ -490,26 +659,32 @@ interface OrfeoStore {
   // Opening the Chords or Scales Explorer pauses the song (Settings › Playback)
   explorerPausesPlayback: boolean
   setExplorerPausesPlayback: (v: boolean) => void
+  // Settings › Playback › Muted tracks stay on the roll (off by default: muting takes a track off the roll as
+  // always; on: a muted track's notes stay on the roll only). TEMPORARY, asked for by players until practice
+  // mode (2.0) ships: review whether to keep it at the 2.0 release
+  mutedOnRoll: boolean
+  fitToWindow: boolean                     // the whole app shrinks just enough to fit a small window (main.ts FIT_DESIGN)
+  setFitToWindow: (v: boolean) => void
+  setMutedOnRoll: (v: boolean) => void
   setAutoCollapseDrawers: (v: boolean) => void
 
   // ── Tracks panel's per-track color line doubles as a mini VU meter during
   // playback when this is on; always shows the plain static color when off. ──
   trackVuColorEnabled: boolean
+  unsavedWarningEnabled: boolean
+  // Shown / keyboard lights / mute saved with the song (badge, Save all). Off:
+  // they last for the session only (the Playback Editor still saves its own).
+  saveTrackChangesEnabled: boolean
   setTrackVuColorEnabled: (v: boolean) => void
+  setUnsavedWarningEnabled: (v: boolean) => void
+  setSaveTrackChangesEnabled: (v: boolean) => void
 
-  handLabelMode: 'practice' | 'performance'
-  setHandLabelMode: (mode: 'practice' | 'performance') => void
 
   // ── Accessibility — an "L"/"R" letter badge on hand-colored keys, for
-  // colorblind users who can't rely on the blue/pink alone. Independent of
-  // showHandLabels: a genuine split-hand track's keys stay blue/pink even
-  // with Left/Right Hand off (see handColors.ts), so this needs its own
-  // toggle rather than riding on that one. ──────────────────────────────────
+  // colorblind users who can't rely on the blue/pink alone. ────────────────
   showHandLetters: boolean
   setShowHandLetters: (v: boolean) => void
 
-  performanceSplitSensitivity: number
-  setPerformanceSplitSensitivity: (n: number) => void
 
   // ── Max fingers per hand — drives the hand-assignment engine's hard cap on
   // how many notes of a wide chord one hand can take (RH from the top, LH
@@ -551,6 +726,32 @@ function makeTrackState(track: ParsedTrack): TrackState {
   }
 }
 
+/** Mute and eye as the player set them, for saving: Focus mode's own mutes and
+ *  hidden tracks are only for the moment, so its snapshot of before counts. */
+export function playerTrackFlags(t: { index: number; muted: boolean; visible: boolean }): { muted: boolean; visible: boolean } {
+  const s = useStore.getState()
+  // practice mode's arrangement is only for the session too
+  const practiced = s.practiceActive ? _practiceSnapshot?.get(t.index) : undefined
+  if (practiced) return { muted: practiced.muted, visible: practiced.visible }
+  const before = s.focusActive ? _focusSnapshot?.get(t.index) : undefined
+  if (before) return before
+  // The Note Editor's hand view hides the other tracks only for the moment;
+  // the eye the player chose is kept aside until it ends
+  if (s.noteEditorSoloTrackIndex !== null && s.preSoloTrackVisibility) {
+    const pos = s.tracks.findIndex(x => x.index === t.index)
+    const v = pos >= 0 ? s.preSoloTrackVisibility[pos] : undefined
+    if (v !== undefined) return { muted: t.muted, visible: v }
+  }
+  return { muted: t.muted, visible: t.visible }
+}
+
+/** Is the playbar shown? Practice mode's own rule, else the setting */
+// Small keyboards (25 / 37 / 49 keys) always float, so notes falling onto the
+// window's own top edge would make no sense: they keep the Playbar; the switch
+// applies to 61 / 73 / 88 (user, 2. 12. 2026)
+export const playbarOn = (s: { playbarVisible: boolean; playbarOverride: boolean | null; keyboardSize: number }) =>
+  isPortableSize(s.keyboardSize) || (s.playbarOverride ?? s.playbarVisible)
+
 export const useStore = create<OrfeoStore>((set, get) => ({
   midi: null,
   barStarts: [],
@@ -574,12 +775,14 @@ export const useStore = create<OrfeoStore>((set, get) => ({
     const orfeoColors = (midi as any)._orfeoTrackColors as Record<number, string> | undefined
     const orfeoVisible = (midi as any)._orfeoTrackVisible as Record<number, boolean> | undefined
     const orfeoKeyboard = (midi as any)._orfeoTrackKeyboard as Record<number, boolean> | undefined
+    const orfeoMuted = (midi as any)._orfeoTrackMuted as Record<number, boolean> | undefined
     const newTracks = midi.tracks.map((t, i) => {
       const ts = makeTrackState(t)
       if (orfeoNames?.[i]) ts.trackName = orfeoNames[i]
       if (orfeoColors?.[i]) { ts.color = orfeoColors[i]; ts.colorSource = 'custom' }
       if (orfeoVisible?.[i] !== undefined) ts.visible = orfeoVisible[i]
       if (orfeoKeyboard?.[i] !== undefined) ts.showOnKeyboard = orfeoKeyboard[i]
+      if (orfeoMuted?.[i] !== undefined) ts.muted = orfeoMuted[i]
       // A piano still on Orfeo's default blue/pink (older saved versions store
       // it) takes the user's hand colours
       if (HAND_ASSIGN_GROUPS.has(ts.group ?? '')) ts.color = followedHandColor(ts.color, handHex(), handHex()) ?? ts.color
@@ -587,12 +790,17 @@ export const useStore = create<OrfeoStore>((set, get) => ({
     })
     const mixerBaseline: OrfeoStore['mixerBaseline'] = {}
     for (const ts of newTracks) {
-      mixerBaseline[ts.index] = { volume: ts.volume, pan: ts.pan, chorus: ts.chorus, reverb: ts.reverb }
+      mixerBaseline[ts.index] = {
+        volume: ts.volume, pan: ts.pan, chorus: ts.chorus, reverb: ts.reverb,
+        muted: ts.muted, visible: ts.visible, showOnKeyboard: ts.showOnKeyboard,
+      }
     }
     _focusSnapshot = null
+    _practiceSnapshot = null
     set({
       ...sessionReset,
       focusActive: false,
+      practiceActive: false,
       midi,
       songKey: key,
       currentTrust: null,
@@ -657,12 +865,29 @@ export const useStore = create<OrfeoStore>((set, get) => ({
     set((s) => ({ tracks: s.tracks.map((t) => t.group === group ? { ...t, muted } : t) })),
 
   keyboardSize: 73,
+  portableKeyboards: false,
+  keyboardOctave: 0,
+  lastStandardSize: 73,
+  keyView: viewOfRange(PIANO_RANGES[73].min, PIANO_RANGES[73].max),
+  keyViewLo: PIANO_RANGES[73].min,
+  keyViewHi: PIANO_RANGES[73].max,
   keyboardMode: 'docked',
   activeKeys: new Set(),
   midiHeldKeys: new Set(),
   activeKeyColors: new Map(),
 
-  setKeyboardSize: (keyboardSize) => set({ keyboardSize }),
+  // a new size starts at its own factory octave; a portable size only while
+  // Portable keyboards is on
+  setKeyboardSize: (keyboardSize) => set((s) => {
+    if (isPortableSize(keyboardSize) && !s.portableKeyboards) return {}
+    if (keyboardSize === s.keyboardSize) return {}
+    return { keyboardSize, keyboardOctave: 0, ...(isPortableSize(keyboardSize) ? {} : { lastStandardSize: keyboardSize }) }
+  }),
+  setPortableKeyboards: (portableKeyboards) => set((s) => (
+    !portableKeyboards && isPortableSize(s.keyboardSize)
+      ? { portableKeyboards, keyboardSize: s.lastStandardSize, keyboardOctave: 0 }
+      : { portableKeyboards })),
+  setKeyboardOctave: (octave) => set((s) => ({ keyboardOctave: clampOctave(s.keyboardSize, octave) })),
   setKeyboardMode: (keyboardMode) => set({ keyboardMode }),
   setActiveKeys: (activeKeys) => set({ activeKeys }),
   setActiveKeyColors: (activeKeyColors) => set({ activeKeyColors }),
@@ -673,6 +898,8 @@ export const useStore = create<OrfeoStore>((set, get) => ({
   appTheme: 'dark',
   showBarNumbers: true,
   setNoteNaming: (noteNaming) => set({ noteNaming }),
+  sargam: { sa: 'auto', script: 'latin' },
+  setSargam: (p) => set(s => ({ sargam: { ...s.sargam, ...p } })),
   setAccidentals: (accidentals) => set({ accidentals }),
   setZoomLevel: (zoomLevel) => set({ zoomLevel }),
   setAppTheme: (appTheme) => set({ appTheme }),
@@ -718,6 +945,14 @@ export const useStore = create<OrfeoStore>((set, get) => ({
   setTrackPanelOpen: (trackPanelOpen) => set({ trackPanelOpen }),
   setSettingsOpen: (settingsOpen) => set({ settingsOpen }),
   setSettingsPanelOpen: (settingsPanelOpen) => set({ settingsPanelOpen }),
+  drawerTab: 'library',
+  setDrawerTab: (drawerTab) => set({ drawerTab }),
+  // seen until the saved mark says otherwise, so nothing shows before the settings are back
+  toursSeen: { firstLaunch: true, firstSong: true, practice: true },
+  tourActive: null,
+  startTour: (tourActive) => set({ tourActive }),
+  // ending a tour, by Done, Skip or Esc, counts it as seen
+  endTour: () => set((s) => (s.tourActive ? { toursSeen: { ...s.toursSeen, [s.tourActive]: true }, tourActive: null } : {})),
 
   chordExplorerOpen: false,
   chordExplorerMinimized: false,
@@ -747,7 +982,17 @@ export const useStore = create<OrfeoStore>((set, get) => ({
   setScaleExplorerMinimized: (scaleExplorerMinimized) => set({ scaleExplorerMinimized }),
   setMixerOpen: (mixerOpen) => set({ mixerOpen }),
   midiEditorOpen: false,
-  setMidiEditorOpen: (midiEditorOpen) => set({ midiEditorOpen }),
+  setMidiEditorOpen: (midiEditorOpen) => set(s => ({ midiEditorOpen, ...(midiEditorOpen ? {} : { lessonArranger: { ...s.lessonArranger, open: false, folded: false, listening: false, flow: s.lessonArranger.back ? s.lessonArranger.flow : null } }) })),
+  lessonArranger: { open: false, from: 'editor', back: false, folded: false, listening: false, flow: null },
+  setLessonArranger: (patch) => set(s => ({ lessonArranger: { ...s.lessonArranger, ...patch } })),
+  handsHeard: {},
+  setHandsHeard: (key, starts) => set(s => {
+    const next = { ...s.handsHeard }
+    if (starts.length) next[key] = starts; else delete next[key]
+    return { handsHeard: next }
+  }),
+  lessonNoticeSeen: [],
+  setLessonNoticeSeen: (lessonNoticeSeen) => set({ lessonNoticeSeen }),
   // ── Pending imported file — session-only, not persisted ──────────────────
   // Set when a foreign format (MusicXML, GP) is converted in-memory but not
   // yet saved to disk as a .mid cache file. Cleared on save or discard.
@@ -817,8 +1062,14 @@ export const useStore = create<OrfeoStore>((set, get) => ({
   audioEngine: 'gm',
   setAudioEngine: (audioEngine) => set({ audioEngine }),
 
-  noteEditorEnabled: false,
+  noteEditorEnabled: true,
   setNoteEditorEnabled: (noteEditorEnabled) => set({ noteEditorEnabled }),
+  practiceModeEnabled: true,
+  setPracticeModeEnabled: (practiceModeEnabled) => set({ practiceModeEnabled }),
+  practiceSummaryEnabled: true,
+  scoreOptions: DEFAULT_SCORE_OPTIONS,
+  setScoreOptions: (patch) => set((s) => ({ scoreOptions: { ...s.scoreOptions, ...patch } })),
+  setPracticeSummaryEnabled: (practiceSummaryEnabled) => set({ practiceSummaryEnabled }),
   saveTempoKeyChangesEnabled: false,
   setSaveTempoKeyChangesEnabled: (saveTempoKeyChangesEnabled) => set({ saveTempoKeyChangesEnabled }),
   songKey: null,
@@ -855,7 +1106,8 @@ export const useStore = create<OrfeoStore>((set, get) => ({
   setKeepDrumCountIn: (keepDrumCountIn) => set({ keepDrumCountIn }),
   settingsWindowOpen: false,
   settingsWindowGroup: 'audio',
-  openSettingsWindow: (group) => set((s) => ({ settingsWindowOpen: true, settingsWindowGroup: group ?? s.settingsWindowGroup })),
+  settingsWindowTab: null,
+  openSettingsWindow: (group, tab) => set((s) => ({ settingsWindowOpen: true, settingsWindowGroup: group ?? s.settingsWindowGroup, settingsWindowTab: tab ?? null })),
   closeSettingsWindow: () => set({ settingsWindowOpen: false }),
   samplesIntroduced: false,
   setSamplesIntroduced: (samplesIntroduced) => set({ samplesIntroduced }),
@@ -883,10 +1135,24 @@ export const useStore = create<OrfeoStore>((set, get) => ({
   noteEditorToolbarX: 24,
   noteEditorToolbarY: 80,
   setNoteEditorToolbarPos: (noteEditorToolbarX, noteEditorToolbarY) => set({ noteEditorToolbarX, noteEditorToolbarY }),
+  explorerPositions: { chord: null, scale: null },
+  setExplorerPosition: (which, pos) => set(s => ({ explorerPositions: { ...s.explorerPositions, [which]: pos } })),
+  explorerScales: { chord: 1, scale: 1 },
+  setExplorerScale: (which, scale) => set(s => ({ explorerScales: { ...s.explorerScales, [which]: explorerScaleInRange(scale) } })),
+  settingsWindowFrame: null,
+  tempoDisplay: 'bpm',
+  // saved as it's set
+  setTempoDisplay: (tempoDisplay) => {
+    set({ tempoDisplay })
+    window.electronAPI?.setPrefs?.({ tempoDisplay })?.catch?.(() => {})
+  },
+  setSettingsWindowFrame: (settingsWindowFrame) => set({ settingsWindowFrame }),
 
   // ── Note Editor: track solo + first-run walkthrough ───────────────────────
   noteEditorSoloTrackIndex: null,
   preSoloTrackVisibility: null,
+  handCheck: null,
+  handCheckRev: 0,
   soloTrackForEdit: (index, opts) => {
     const s = get()
     if (s.noteEditorSoloTrackIndex === index) {
@@ -894,12 +1160,15 @@ export const useStore = create<OrfeoStore>((set, get) => ({
       const restored = s.preSoloTrackVisibility
         ? s.tracks.map((t, i) => ({ ...t, visible: s.preSoloTrackVisibility![i] ?? true }))
         : s.tracks
-      set({ tracks: restored, noteEditorSoloTrackIndex: null, preSoloTrackVisibility: null })
+      set({ tracks: restored, noteEditorSoloTrackIndex: null, noteEditorSoloTracks: null, preSoloTrackVisibility: null })
     } else {
       // ── Solo: snapshot visibility, hide all tracks except target ────────
-      const preSolo   = s.tracks.map(t => t.visible)
-      const soloed    = s.tracks.map(t => ({ ...t, visible: t.index === index }))
-      set({ tracks: soloed, noteEditorSoloTrackIndex: index, preSoloTrackVisibility: preSolo })
+      // (and the tracks edited with it). A track already soloed keeps the
+      // snapshot taken before it, so the player's own eye comes back.
+      const set_      = [index, ...(opts?.also ?? []).filter(i => i !== index)]
+      const preSolo   = s.preSoloTrackVisibility ?? s.tracks.map(t => t.visible)
+      const soloed    = s.tracks.map(t => ({ ...t, visible: set_.includes(t.index) }))
+      set({ tracks: soloed, noteEditorSoloTrackIndex: index, noteEditorSoloTracks: set_, preSoloTrackVisibility: preSolo })
 
       // ── Jump playback to just before this track's first note — otherwise
       // soloing a track whose notes start much later than the current
@@ -923,8 +1192,9 @@ export const useStore = create<OrfeoStore>((set, get) => ({
     const restored = s.preSoloTrackVisibility
       ? s.tracks.map((t, i) => ({ ...t, visible: s.preSoloTrackVisibility![i] ?? true }))
       : s.tracks
-    set({ tracks: restored, noteEditorSoloTrackIndex: null, preSoloTrackVisibility: null })
+    set({ tracks: restored, noteEditorSoloTrackIndex: null, noteEditorSoloTracks: null, preSoloTrackVisibility: null })
   },
+  noteEditorSoloTracks: null,
   noteEditorWalkthroughSeen: false,
   setNoteEditorWalkthroughSeen: (noteEditorWalkthroughSeen) => set({ noteEditorWalkthroughSeen }),
   velocityPanelOpen: false,
@@ -944,6 +1214,62 @@ export const useStore = create<OrfeoStore>((set, get) => ({
   // ── Demo folder visibility — persisted, default visible ───────────────────
   hideDemoFolder: false,
   setHideDemoFolder: (hideDemoFolder) => set({ hideDemoFolder }),
+  openWithAddsToLibrary: false,
+  setOpenWithAddsToLibrary: (openWithAddsToLibrary) => set({ openWithAddsToLibrary }),
+  showLyricsMark: false,
+  setShowLyricsMark: (showLyricsMark) => set({ showLyricsMark }),
+  showLanguageSwitcher: false,
+  setShowLanguageSwitcher: (showLanguageSwitcher) => set({ showLanguageSwitcher }),
+  menuLanguages: [],
+  setMenuLanguages: (menuLanguages) => set({ menuLanguages }),
+  translationUpdates: 'download',
+  setTranslationUpdates: (translationUpdates) => set({ translationUpdates }),
+  lyricsIndex: {},
+  setLyricsEntries: (entries) => set((s) => {
+    if (!entries.length) return {}
+    const next = { ...s.lyricsIndex }
+    for (const { path, ...e } of entries) next[path] = e
+    return { lyricsIndex: next }
+  }),
+  clearLyricsIndex: () => set({ lyricsIndex: {} }),
+  libraryTags: [],
+  songTags: {},
+  pinnedTags: [],
+  addLibraryTag: (name) => {
+    const s = useStore.getState()
+    const next = addTag({ tags: s.libraryTags, songTags: s.songTags, pinned: s.pinnedTags }, name)
+    if (next) set({ libraryTags: next.tags, pinnedTags: next.pinned })
+    return !!next
+  },
+  renameLibraryTag: (from, to) => {
+    const s = useStore.getState()
+    const next = renameTag({ tags: s.libraryTags, songTags: s.songTags, pinned: s.pinnedTags }, from, to)
+    if (next) set({ libraryTags: next.tags, songTags: next.songTags, pinnedTags: next.pinned })
+    return !!next
+  },
+  deleteLibraryTag: (tag) => set((s) => {
+    const next = deleteTag({ tags: s.libraryTags, songTags: s.songTags, pinned: s.pinnedTags }, tag)
+    return { libraryTags: next.tags, songTags: next.songTags, pinnedTags: next.pinned }
+  }),
+  setSongsTag: (paths, tag, on) => set((s) => ({ songTags: setSongsTag(s.songTags, paths, tag, on) })),
+  setPinnedTags: (pinnedTags) => set({ pinnedTags }),
+  queueEnabled: false,
+  setQueueEnabled: (queueEnabled) => set({ queueEnabled }),
+  queue: EMPTY_QUEUE,
+  setQueue: (queue) => set({ queue }),
+  queueAdd: (paths) => set((s) => ({ queue: addToQueue(s.queue, paths) })),
+  queueRemove: (path) => set((s) => ({ queue: removeFromQueue(s.queue, path) })),
+  queueMove: (from, to) => set((s) => ({ queue: moveInQueue(s.queue, from, to) })),
+  queueClear: () => set({ queue: EMPTY_QUEUE }),
+  queueRemoveMany: (paths) => set((s) => ({ queue: paths.reduce(removeFromQueue, s.queue) })),
+  queueReplace: (oldPath, newPath) => set((s) => ({ queue: remapQueue(s.queue, [{ oldPath, newPath }]) })),
+  queueEndAction: 'ask',
+  queueViews: DEFAULT_QUEUE_VIEWS,
+  setQueueView: (mode, view) => set(s => ({ queueViews: { ...s.queueViews, [mode]: view } })),
+  setQueueEndAction: (queueEndAction) => set({ queueEndAction }),
+  songEndedAt: 0,
+  libraryWidth: LIBRARY_MIN_WIDTH,
+  setLibraryWidth: (w) => set({ libraryWidth: clampLibraryWidth(w) }),
 
   libraryNeedsRefresh: false,
   setLibraryNeedsRefresh: (libraryNeedsRefresh) => set({ libraryNeedsRefresh }),
@@ -1004,6 +1330,27 @@ export const useStore = create<OrfeoStore>((set, get) => ({
   }),
   setTrackMuted: (index, muted) =>
     set((s) => ({ tracks: s.tracks.map((t) => (t.index === index ? { ...t, muted } : t)) })),
+  practiceActive: false,
+  setPracticeOnRoll: (index, on) => set((s) => ({ tracks: s.tracks.map(t => (t.index === index && !t.practicePart ? { ...t, practiceOnRoll: on } : t)) })),
+  setPracticeTracks: (on, hands = {}) => set((s) => {
+    if (on) {
+      if (!s.practiceActive) _practiceSnapshot = new Map(s.tracks.map(t => [t.index, { muted: t.muted, visible: t.visible, solo: t.solo }]))
+      return { practiceActive: true, tracks: s.tracks.map(t => hands[t.index]
+        ? { ...t, practicePart: true, practiceHand: hands[t.index], muted: true, visible: true, solo: false }
+        : { ...t, practicePart: undefined, practiceHand: undefined, practiceOnRoll: false, muted: true, visible: false, solo: false }) }
+    }
+    const snap = _practiceSnapshot
+    _practiceSnapshot = null
+    return { practiceActive: false, tracks: s.tracks.map(t => {
+      const { practicePart: _p, practiceHand: _h, practiceOnRoll: _r, ...rest } = t
+      return { ...rest, ...(snap?.get(t.index) ?? {}) }
+    }) }
+  }),
+  setPracticeSound: (hand, hearMine) => set((s) => s.practiceActive
+    ? { tracks: s.tracks.map(t => (t.practicePart
+        ? { ...t, muted: hand === 'B' || t.practiceHand === hand ? !hearMine : false }
+        : t)) }
+    : {}),
 
   // ── Settings group collapse state — keyed by group id; true = collapsed.
   // All expanded by default so a fresh install's first Settings open shows
@@ -1021,14 +1368,13 @@ export const useStore = create<OrfeoStore>((set, get) => ({
     'piano-roll': false,
     appearance: false,
     midi: false,
+    community: false,
   },
   setSettingsGroupCollapsed: (id, collapsed) => set((s) => ({
     settingsGroupsCollapsed: { ...s.settingsGroupsCollapsed, [id]: collapsed },
   })),
 
   // ── Hand labels — show LEFT/RIGHT HAND labels on the keyboard ────────────
-  showHandLabels: false,
-  setShowHandLabels: (showHandLabels) => set({ showHandLabels }),
 
   reflectPianoRollOnKeyboard: false,
   setReflectPianoRollOnKeyboard: (reflectPianoRollOnKeyboard) => set({ reflectPianoRollOnKeyboard }),
@@ -1038,7 +1384,34 @@ export const useStore = create<OrfeoStore>((set, get) => ({
 
   playbarVisible: true,
   setPlaybarVisible: (playbarVisible) => set({ playbarVisible }),
+  practicePlaybar: true,
+  setPracticePlaybar: (practicePlaybar) => set({ practicePlaybar }),
+  practiceFingering: true,
+  setPracticeFingering: (practiceFingering) => set({ practiceFingering }),
+  fingerHints: true,
+  setFingerHints: (fingerHints) => set({ fingerHints }),
+  handsApart: false,
+  setHandsApart: (handsApart) => set({ handsApart }),
+  octaveIn: false,
+  setOctaveIn: (octaveIn) => set({ octaveIn }),
+  swapSongNotes: (next) => {
+    // the song's stored beat correction, as setMidi applies it (the song is already prepared)
+    const raw = next._origRaw ?? next._raw
+    const key = raw ? computeSongKey(raw) : null
+    const corr = key ? get().tempoCorrections[key] : undefined
+    if (corr) next = applyTempoCorrection(next, correctionToSong(corr, next._leadSec ?? 0))
+    set({ midi: next, barStarts: (next as any)._barStarts ?? get().barStarts })
+  },
+  handSize: 'medium',
+  footerChord: 'toPlay',
+  setFooterChord: (footerChord) => set({ footerChord }),
+  toPlayShows: 'chords',
+  setToPlayShows: (toPlayShows) => set({ toPlayShows }),
+  setHandSize: (handSize) => set({ handSize }),
+  playbarOverride: null,
   keyboardTopY: null,
+  floatKeyboardH: null,
+  setFloatKeyboardH: (floatKeyboardH) => set({ floatKeyboardH }),
   setKeyboardTopY: (keyboardTopY) => set({ keyboardTopY }),
 
   hitEffectsEnabled: true,
@@ -1091,25 +1464,22 @@ export const useStore = create<OrfeoStore>((set, get) => ({
   setSupportNoteEnabled: (supportNoteEnabled) => set({ supportNoteEnabled }),
   explorerPausesPlayback: true,
   setExplorerPausesPlayback: (explorerPausesPlayback) => set({ explorerPausesPlayback }),
+  mutedOnRoll: false,
+  fitToWindow: true,
+  setFitToWindow: (fitToWindow) => { set({ fitToWindow }); void window.electronAPI?.setFitToWindow?.(fitToWindow) },
+  setMutedOnRoll: (mutedOnRoll) => { syncMutedOnRoll(mutedOnRoll); set({ mutedOnRoll }) },
   setAutoCollapseDrawers: (autoCollapseDrawers) => set({ autoCollapseDrawers }),
 
   trackVuColorEnabled: true,
+  unsavedWarningEnabled: true,
+  saveTrackChangesEnabled: true,
   setTrackVuColorEnabled: (trackVuColorEnabled) => set({ trackVuColorEnabled }),
-
-  // ── Hand label mode — practice (static, tag-based) or performance (per-note, live) ─
-  // Practice mode's UI toggle is disabled (see SettingsPanel.tsx) — proves
-  // inconsistent, may return once improved. Always performance until then.
-  handLabelMode: 'performance' as 'practice' | 'performance',
-  setHandLabelMode: (handLabelMode) => set({ handLabelMode }),
+  setUnsavedWarningEnabled: (unsavedWarningEnabled) => set({ unsavedWarningEnabled }),
+  setSaveTrackChangesEnabled: (saveTrackChangesEnabled) => set({ saveTrackChangesEnabled }),
 
   showHandLetters: false,
   setShowHandLetters: (showHandLetters) => set({ showHandLetters }),
 
-  // ── Performance split sensitivity — hardware-input fallback only (file notes
-  // read their exact stored tag, no sensitivity involved); semitone gap
-  // threshold, persisted ──────────────────────────────────────────────────────
-  performanceSplitSensitivity: 8,
-  setPerformanceSplitSensitivity: (n) => set({ performanceSplitSensitivity: Math.max(2, Math.min(16, n)) }),
 
   rhMaxFingers: 4 as 4 | 5,
   setRhMaxFingers: (rhMaxFingers) => set({ rhMaxFingers }),
@@ -1163,6 +1533,8 @@ export const useStore = create<OrfeoStore>((set, get) => ({
   })),
   showHiddenLibraryFiles: false,
   setShowHiddenLibraryFiles: (showHiddenLibraryFiles) => set({ showHiddenLibraryFiles }),
+  librarySongFirst: false,
+  setLibrarySongFirst: (librarySongFirst) => set({ librarySongFirst }),
   // ── Applies old→new path pairs after a folder move/rename, so a starred or
   // hidden file doesn't silently lose that state when its path changes. ──────
   remapLibraryPaths: (pairs) => set((s) => {
@@ -1171,8 +1543,8 @@ export const useStore = create<OrfeoStore>((set, get) => ({
     const nextFavourites = new Set(
       Array.from(s.libraryFavourites, p => map.get(p) ?? p),
     )
-    const nextHidden = s.hiddenLibraryFiles.map(p => map.get(p) ?? p)
-    return { libraryFavourites: nextFavourites, hiddenLibraryFiles: nextHidden }
+    const nextHidden = [...new Set(s.hiddenLibraryFiles.map(p => map.get(p) ?? p))]
+    return { libraryFavourites: nextFavourites, hiddenLibraryFiles: nextHidden, songTags: remapSongTags(s.songTags, pairs), queue: remapQueue(s.queue, pairs) }
   }),
 }))
 
@@ -1211,7 +1583,17 @@ async function restoreLibraryPrefs() {
     if (typeof prefs.showHiddenLibraryFiles === 'boolean') {
       useStore.setState({ showHiddenLibraryFiles: prefs.showHiddenLibraryFiles })
     }
+    if (typeof prefs.librarySongFirst === 'boolean') {
+      useStore.setState({ librarySongFirst: prefs.librarySongFirst })
+    }
     if (prefs.noteNaming) store.setNoteNaming(prefs.noteNaming)
+    if (prefs.sargam && typeof prefs.sargam === 'object') {
+      const sa = prefs.sargam.sa, script = prefs.sargam.script
+      store.setSargam({
+        ...(sa === 'auto' || (Number.isInteger(sa) && sa >= 0 && sa <= 11) ? { sa } : {}),
+        ...(script === 'latin' || script === 'devanagari' ? { script } : {}),
+      })
+    }
     if (prefs.accidentals) store.setAccidentals(prefs.accidentals)
     if (prefs.chordTrackingMode === 'auto' || prefs.chordTrackingMode === 'harmony' || prefs.chordTrackingMode === 'follow') {
       store.setChordTrackingMode(prefs.chordTrackingMode)
@@ -1234,6 +1616,17 @@ async function restoreLibraryPrefs() {
     applySamplesIntroducedPref(prefs, store)
     if (typeof prefs.showBarNumbers === 'boolean') store.setShowBarNumbers(prefs.showBarNumbers)
     if (typeof prefs.noteEditorEnabled === 'boolean') store.setNoteEditorEnabled(prefs.noteEditorEnabled)
+    if (typeof prefs.practiceModeEnabled === 'boolean') store.setPracticeModeEnabled(prefs.practiceModeEnabled)
+    if (typeof prefs.practiceSummaryEnabled === 'boolean') store.setPracticeSummaryEnabled(prefs.practiceSummaryEnabled)
+    if (prefs.scoreOptions) useStore.setState({ scoreOptions: readScoreOptions(prefs.scoreOptions) })
+    if (typeof prefs.practicePlaybar === 'boolean') store.setPracticePlaybar(prefs.practicePlaybar)
+    if (typeof prefs.practiceFingering === 'boolean') store.setPracticeFingering(prefs.practiceFingering)
+    if (typeof prefs.fingerHints === 'boolean') store.setFingerHints(prefs.fingerHints)
+    if (typeof prefs.handsApart === 'boolean') store.setHandsApart(prefs.handsApart)
+    if (typeof prefs.octaveIn === 'boolean') store.setOctaveIn(prefs.octaveIn)
+    if (prefs.handSize === 'small' || prefs.handSize === 'medium' || prefs.handSize === 'large') store.setHandSize(prefs.handSize)
+    if (prefs.footerChord === 'toPlay' || prefs.footerChord === 'youPlay') store.setFooterChord(prefs.footerChord)
+    if (prefs.toPlayShows === 'chords' || prefs.toPlayShows === 'notes') store.setToPlayShows(prefs.toPlayShows)
     if (typeof prefs.saveTempoKeyChangesEnabled === 'boolean') store.setSaveTempoKeyChangesEnabled(prefs.saveTempoKeyChangesEnabled)
     if (typeof prefs.tapTempoPadEnabled === 'boolean') store.setTapTempoPadEnabled(prefs.tapTempoPadEnabled)
     if (prefs.tapTempoMode === 'beat' || prefs.tapTempoMode === 'bar') store.setTapTempoMode(prefs.tapTempoMode)
@@ -1249,24 +1642,52 @@ async function restoreLibraryPrefs() {
       const dismissed = Object.fromEntries(Object.keys(obj(prefs.tempoWarningDismissed)).map(k => [k, true as const]))
       const cache = Object.fromEntries(Object.entries(obj(prefs.tempoTrustCache)).filter(([, v]) => v && typeof v.flagged === 'boolean' && typeof v.v === 'number'))
       const index = Object.fromEntries(Object.entries(obj(prefs.libraryTrustIndex)).filter(([, v]) => v && typeof v.songKey === 'string' && typeof v.size === 'number' && typeof v.mtime === 'number'))
-      useStore.setState({ tempoWarningDismissed: dismissed, tempoTrustCache: cache, libraryTrustIndex: index })
+      const heard = Object.fromEntries(Object.entries(obj(prefs.handsHeard)).filter(([, v]) => Array.isArray(v) && v.every(x => typeof x === 'number')))
+      const noticeSeen = Array.isArray(prefs.lessonNoticeSeen) ? prefs.lessonNoticeSeen.filter((x: unknown): x is string => typeof x === 'string') : []
+      useStore.setState({ tempoWarningDismissed: dismissed, tempoTrustCache: cache, libraryTrustIndex: index, handsHeard: heard, lessonNoticeSeen: noticeSeen })
     }
     if (typeof prefs.noteEditorToolbarX === 'number' && typeof prefs.noteEditorToolbarY === 'number') store.setNoteEditorToolbarPos(prefs.noteEditorToolbarX, prefs.noteEditorToolbarY)
+    for (const which of ['chord', 'scale'] as const) {
+      const p = prefs.explorerPositions?.[which]
+      if (typeof p?.x === 'number' && typeof p?.y === 'number') store.setExplorerPosition(which, { x: p.x, y: p.y })
+      if (prefs.explorerScales?.[which] !== undefined) store.setExplorerScale(which, prefs.explorerScales[which])
+    }
+    store.setSettingsWindowFrame(restoreFrame(prefs.settingsWindowFrame))
+    if (prefs.tempoDisplay === 'bpm' || prefs.tempoDisplay === 'percent') useStore.setState({ tempoDisplay: prefs.tempoDisplay })
     if (typeof prefs.chordPrompterEnabled === 'boolean') store.setChordPrompterEnabled(prefs.chordPrompterEnabled)
     if (typeof prefs.chordTranscriptionEnabled === 'boolean') store.setChordTranscriptionEnabled(prefs.chordTranscriptionEnabled)
     if (typeof prefs.hideDemoFolder === 'boolean') store.setHideDemoFolder(prefs.hideDemoFolder)
+    if (typeof prefs.openWithAddsToLibrary === 'boolean') store.setOpenWithAddsToLibrary(prefs.openWithAddsToLibrary)
+    if (typeof prefs.showLyricsMark === 'boolean') store.setShowLyricsMark(prefs.showLyricsMark)
+    if (typeof prefs.showLanguageSwitcher === 'boolean') store.setShowLanguageSwitcher(prefs.showLanguageSwitcher)
+    if (Array.isArray(prefs.menuLanguages)) store.setMenuLanguages(prefs.menuLanguages.filter((c: unknown): c is string => typeof c === 'string'))
+    if (prefs.translationUpdates === 'download' || prefs.translationUpdates === 'wait') store.setTranslationUpdates(prefs.translationUpdates)
+    {
+      const tours = toursFromPrefs(prefs.tours)
+      useStore.setState({ toursSeen: tours.seen })
+      // an existing user's settings: written down as seen, once
+      if (tours.needsSave) window.electronAPI?.setPrefs?.({ tours: tours.seen })?.catch?.(() => {})
+    }
+    {
+      const tags: TagState = restoreTagState({ libraryTags: prefs.libraryTags, songTags: prefs.songTags, pinnedTags: prefs.pinnedTags })
+      useStore.setState({ libraryTags: tags.tags, songTags: tags.songTags, pinnedTags: tags.pinned })
+    }
+    if (typeof prefs.queueEnabled === 'boolean') useStore.setState({ queueEnabled: prefs.queueEnabled })
+    if (QUEUE_END_ACTIONS.includes(prefs.queueEndAction)) useStore.setState({ queueEndAction: prefs.queueEndAction })
+    useStore.setState({ queue: restoreQueue({ queuePaths: prefs.queuePaths, queueIndex: prefs.queueIndex }), queueViews: restoreQueueViews(prefs.queueViews) })
+    if (typeof prefs.libraryWidth === 'number') useStore.setState({ libraryWidth: clampLibraryWidth(prefs.libraryWidth) })
+    if (prefs.lyricsIndex && typeof prefs.lyricsIndex === 'object') {
+      const index = Object.fromEntries(Object.entries(prefs.lyricsIndex as Record<string, any>).filter(([, v]) =>
+        v && typeof v.size === 'number' && typeof v.mtime === 'number' && typeof v.lyrics === 'boolean' && typeof v.v === 'number'))
+      useStore.setState({ lyricsIndex: index as Record<string, LyricsEntry> })
+    }
     if (prefs.splitBreakpointType === 'single' || prefs.splitBreakpointType === 'range') store.setSplitBreakpointType(prefs.splitBreakpointType)
     if (typeof prefs.splitBreakpointNote === 'number') store.setSplitBreakpointNote(prefs.splitBreakpointNote)
     if (typeof prefs.splitBreakpointRangeStart === 'number') store.setSplitBreakpointRangeStart(prefs.splitBreakpointRangeStart)
     if (typeof prefs.splitBreakpointRangeEnd === 'number') store.setSplitBreakpointRangeEnd(prefs.splitBreakpointRangeEnd)
-    if (typeof prefs.showHandLabels === 'boolean') store.setShowHandLabels(prefs.showHandLabels)
     if (typeof prefs.reflectPianoRollOnKeyboard === 'boolean') store.setReflectPianoRollOnKeyboard(prefs.reflectPianoRollOnKeyboard)
     if (typeof prefs.loopRegionEnabled === 'boolean') store.setLoopRegionEnabled(prefs.loopRegionEnabled)
-    // Only 'performance' is restorable — Practice's UI toggle is disabled,
-    // so a stale saved 'practice' pref must not resurrect it with no way back.
-    if (prefs.handLabelMode === 'performance') store.setHandLabelMode(prefs.handLabelMode)
     if (typeof prefs.showHandLetters === 'boolean') store.setShowHandLetters(prefs.showHandLetters)
-    if (typeof prefs.performanceSplitSensitivity === 'number') store.setPerformanceSplitSensitivity(prefs.performanceSplitSensitivity)
     if (prefs.rhMaxFingers === 4 || prefs.rhMaxFingers === 5) store.setRhMaxFingers(prefs.rhMaxFingers)
     if (prefs.lhMaxFingers === 4 || prefs.lhMaxFingers === 5) store.setLhMaxFingers(prefs.lhMaxFingers)
     if (typeof prefs.showOctaveLabels === 'boolean') store.setShowOctaveLabels(prefs.showOctaveLabels)
@@ -1279,7 +1700,13 @@ async function restoreLibraryPrefs() {
     if (typeof prefs.tooltipsEnabled === 'boolean') store.setTooltipsEnabled(prefs.tooltipsEnabled)
     if (typeof prefs.supportNoteEnabled === 'boolean') store.setSupportNoteEnabled(prefs.supportNoteEnabled)
     if (typeof prefs.explorerPausesPlayback === 'boolean') store.setExplorerPausesPlayback(prefs.explorerPausesPlayback)
+    if (typeof prefs.mutedOnRoll === 'boolean') store.setMutedOnRoll(prefs.mutedOnRoll)
+    if (typeof prefs.fitToWindow === 'boolean') useStore.setState({ fitToWindow: prefs.fitToWindow })   // main read it at start
     if (typeof prefs.trackVuColorEnabled === 'boolean') store.setTrackVuColorEnabled(prefs.trackVuColorEnabled)
+    if (typeof prefs.unsavedWarningEnabled === 'boolean') store.setUnsavedWarningEnabled(prefs.unsavedWarningEnabled)
+    if (typeof prefs.saveTrackChangesEnabled === 'boolean') store.setSaveTrackChangesEnabled(prefs.saveTrackChangesEnabled)
+    if (typeof prefs.portableKeyboards === 'boolean') store.setPortableKeyboards(prefs.portableKeyboards)
+    if (prefs.keyboardMode === 'docked' || prefs.keyboardMode === 'floating') store.setKeyboardMode(prefs.keyboardMode)
     if (typeof prefs.autoMuteNonKeyboard === 'boolean') store.setAutoMuteNonKeyboard(prefs.autoMuteNonKeyboard)
     if (prefs.settingsGroupsCollapsed && typeof prefs.settingsGroupsCollapsed === 'object' && !Array.isArray(prefs.settingsGroupsCollapsed)) {
       const defaults = store.settingsGroupsCollapsed
@@ -1297,11 +1724,91 @@ async function restoreLibraryPrefs() {
     if (prefs.hitEffectScope === 'keyboard' || prefs.hitEffectScope === 'all') store.setHitEffectScope(prefs.hitEffectScope)
     if (typeof prefs.hitEffectColor === 'string' || prefs.hitEffectColor === null) store.setHitEffectColor(prefs.hitEffectColor)
     if (prefs.selectedSoundfont === 'fluidr3-gm' || prefs.selectedSoundfont === 'musescore-general') store.setSelectedSoundfont(prefs.selectedSoundfont)
+    // The language in use (Follow system, or chosen before the tick list existed) is ticked, as the menu lists it
+    const menuNow = useStore.getState().menuLanguages
+    const menuWithInUse = withLanguageInUse(menuNow, currentLanguage, c => hasWords(c))
+    if (menuWithInUse !== menuNow) store.setMenuLanguages(menuWithInUse)
+    // New translations are fetched in the background; nothing waits on it
+    void checkTranslations({}).catch(() => {})
   } catch (e) {
     console.error('[Orfeo] restoreLibraryPrefs:', e)
   }
 }
-setTimeout(restoreLibraryPrefs, 500)
+// Settles once the saved Library and settings are back, so a file opened at
+// launch (double-clicked in the system) loads with them in place
+export const libraryRestored: Promise<void> = new Promise(done => {
+  setTimeout(() => { void restoreLibraryPrefs().finally(done) }, 500)
+})
+
+// ── Persist Library tags — only after the restore, debounced 1 s ──
+let _tagsTimer: ReturnType<typeof setTimeout> | null = null
+void libraryRestored.then(() => {
+  let seen = useStore.getState()
+  useStore.subscribe((state) => {
+    if (state.libraryTags === seen.libraryTags && state.songTags === seen.songTags && state.pinnedTags === seen.pinnedTags) return
+    seen = state
+    if (_tagsTimer) clearTimeout(_tagsTimer)
+    _tagsTimer = setTimeout(() => {
+      const s = useStore.getState()
+      window.electronAPI?.setPrefs?.({ libraryTags: s.libraryTags, songTags: s.songTags, pinnedTags: s.pinnedTags })?.catch?.(() => {})
+    }, 1000)
+  })
+})
+
+// ── Persist the practice queue — only after the restore, debounced 1 s — and move
+// its position to a queued song whenever one is opened, from wherever ──
+let _queueTimer: ReturnType<typeof setTimeout> | null = null
+void libraryRestored.then(() => {
+  let seen = useStore.getState()
+  useStore.subscribe((state) => {
+    if (state.midi !== seen.midi && state.queue.paths.length) {
+      const followed = followOpenSong(state.queue, (state.midi as any)?._filePath)
+      if (followed !== state.queue) { seen = state; useStore.setState({ queue: followed }); return }
+    }
+    const changed = state.queue !== seen.queue || state.queueEnabled !== seen.queueEnabled || state.queueEndAction !== seen.queueEndAction || state.queueViews !== seen.queueViews
+    seen = state
+    if (!changed) return
+    if (_queueTimer) clearTimeout(_queueTimer)
+    _queueTimer = setTimeout(() => {
+      const s = useStore.getState()
+      window.electronAPI?.setPrefs?.({ queueEnabled: s.queueEnabled, queueEndAction: s.queueEndAction, queuePaths: s.queue.paths, queueIndex: s.queue.index, queueViews: s.queueViews })?.catch?.(() => {})
+    }, 1000)
+  })
+})
+
+// ── Persist which tours have been seen — after the restore ──
+void libraryRestored.then(() => {
+  let seen = useStore.getState().toursSeen
+  useStore.subscribe((state) => {
+    if (state.toursSeen === seen) return
+    seen = state.toursSeen
+    window.electronAPI?.setPrefs?.({ tours: seen })?.catch?.(() => {})
+  })
+})
+
+// ── Persist the Settings window's place and size — after the restore, once a drag has settled ──
+let _settingsFrameTimer: ReturnType<typeof setTimeout> | null = null
+void libraryRestored.then(() => {
+  let seen = useStore.getState().settingsWindowFrame
+  useStore.subscribe((state) => {
+    if (state.settingsWindowFrame === seen) return
+    seen = state.settingsWindowFrame
+    if (_settingsFrameTimer) clearTimeout(_settingsFrameTimer)
+    _settingsFrameTimer = setTimeout(() => { window.electronAPI?.setPrefs?.({ settingsWindowFrame: useStore.getState().settingsWindowFrame })?.catch?.(() => {}) }, 600)
+  })
+})
+
+// ── Persist the Library tab's width — after the restore, once a drag has settled ──
+let _widthTimer: ReturnType<typeof setTimeout> | null = null
+void libraryRestored.then(() => {
+  let seen = useStore.getState().libraryWidth
+  useStore.subscribe((state) => {
+    if (state.libraryWidth === seen) return
+    seen = state.libraryWidth
+    if (_widthTimer) clearTimeout(_widthTimer)
+    _widthTimer = setTimeout(() => { window.electronAPI?.setPrefs?.({ libraryWidth: useStore.getState().libraryWidth })?.catch?.(() => {}) }, 600)
+  })
+})
 
 // ── Persist library-list state — favourites + hidden exclusions ───────────────
 // Debounced 1 s; gated on libraryFolder so it only fires once a library is set.
@@ -1314,6 +1821,7 @@ const _unsubFav = useStore.subscribe((state) => {
       libraryFavourites:      Array.from(state.libraryFavourites),
       hiddenLibraryFiles:     state.hiddenLibraryFiles,
       showHiddenLibraryFiles: state.showHiddenLibraryFiles,
+      librarySongFirst:       state.librarySongFirst,
     }).catch(() => {})
   }, 1000)
 })
@@ -1333,20 +1841,47 @@ const _unsubTrust = useStore.subscribe((state) => {
   }, 2000)
 })
 
+// ── Persist lyrics check results — batched the same way, 2 s after the last change ──
+let _lyricsTimer: ReturnType<typeof setTimeout> | null = null
+let _lyricsSeen: object | null = null
+const _unsubLyrics = useStore.subscribe((state) => {
+  if (_lyricsSeen === null) { _lyricsSeen = state.lyricsIndex; return }
+  if (state.lyricsIndex === _lyricsSeen) return
+  _lyricsSeen = state.lyricsIndex
+  if (_lyricsTimer) clearTimeout(_lyricsTimer)
+  _lyricsTimer = setTimeout(() => {
+    window.electronAPI?.setPrefs?.({ lyricsIndex: useStore.getState().lyricsIndex })?.catch?.(() => {})
+  }, 2000)
+})
+
 // Persist display settings when they change
 // Use null sentinel so we never save on first subscriber fire (which would
 // overwrite the restored value before restoreLibraryPrefs has run)
 let _prevNoteNaming: string | null = null
+let _prevSargam: unknown = null
 let _prevAccidentals: string | null = null
 let _prevMasterVolume: number | null = null
 let _prevAudioEngine: string | null = null
 let _prevShowBarNumbers: boolean | null = null
 let _prevNoteEditorEnabled:    boolean | null = null
+let _prevPracticeModeEnabled:  boolean | null = null
+let _prevPracticeSummaryEnabled: boolean | null = null
+let _prevScoreOptions: ScoreOptions | null = null
+let _prevPracticePlaybar: boolean | null = null
+let _prevPracticeFingering: boolean | null = null
+let _prevFingerHints: boolean | null = null
+let _prevHandsApart: boolean | null = null
+let _prevOctaveIn: boolean | null = null
+let _prevHandSize: string | null = null
+let _prevToPlayShows: string | null = null
+let _prevFooterChord: string | null = null
 let _prevSaveTempoKeyChangesEnabled: boolean | null = null
 let _prevTapTempoPadEnabled: boolean | null = null
 let _prevTapTempoMode: string | null = null
 let _prevTempoWarningsEnabled: boolean | null = null
 let _prevTempoWarningDismissed: object | null = null
+let _prevHandsHeard: object | null = null
+let _prevLessonNoticeSeen: string[] | null = null
 let _prevMetronomeVolume: number | null = null
 let _prevCountInEnabled: boolean | null = null
 let _prevSkipEmptyBars: boolean | null = null
@@ -1355,20 +1890,24 @@ let _prevSamplesIntroduced: boolean | null = null
 let _prevCountInBars: number | null = null
 let _prevTempoCorrections: object | null = null
 let _prevNoteEditorToolbarX:   number  | null = null
+let _prevExplorerPositions: unknown = null
+let _prevExplorerScales: unknown = null
 let _prevNoteEditorToolbarY:   number  | null = null
 let _prevChordPrompterEnabled: boolean | null = null
 let _prevChordTranscriptionEnabled: boolean | null = null
 let _prevHideDemoFolder: boolean | null = null
+let _prevOpenWithAddsToLibrary: boolean | null = null
+let _prevShowLyricsMark: boolean | null = null
+let _prevShowLanguageSwitcher: boolean | null = null
+let _prevMenuLanguages: string[] | null = null
+let _prevTranslationUpdates: string | null = null
 let _prevSplitBreakpointType: string | null = null
 let _prevSplitBreakpointNote: number | null = null
 let _prevSplitBreakpointRangeStart: number | null = null
 let _prevSplitBreakpointRangeEnd: number | null = null
-let _prevShowHandLabels: boolean | null = null
 let _prevReflectPianoRollOnKeyboard: boolean | null = null
 let _prevLoopRegionEnabled: boolean | null = null
-let _prevHandLabelMode: string | null = null
 let _prevShowHandLetters: boolean | null = null
-let _prevPerformanceSplitSensitivity: number | null = null
 let _prevRhMaxFingers: number | null = null
 let _prevLhMaxFingers: number | null = null
 let _prevShowOctaveLabels: boolean | null = null
@@ -1381,7 +1920,13 @@ let _prevHandColors: string | null = null
 let _prevTooltipsEnabled: boolean | null = null
 let _prevSupportNoteEnabled: boolean | null = null
 let _prevExplorerPausesPlayback: boolean | null = null
+let _prevMutedOnRoll: boolean | null = null
+let _prevFitToWindow: boolean | null = null
 let _prevTrackVuColorEnabled: boolean | null = null
+let _prevUnsavedWarningEnabled: boolean | null = null
+let _prevSaveTrackChangesEnabled: boolean | null = null
+let _prevPortableKeyboards: boolean | null = null
+let _prevKeyboardMode: string | null = null
 let _prevAutoMuteNonKeyboard: boolean | null = null
 let _prevSettingsGroupsCollapsed: string | null = null
 let _prevNoteEditorWalkthroughSeen: boolean | null = null
@@ -1408,16 +1953,30 @@ const _unsubPrefs = useStore.subscribe((state) => {
   // Skip the very first fire (app init) — restore handles loading saved values
   if (_prevNoteNaming === null) {
     _prevNoteNaming = state.noteNaming
+    _prevSargam = state.sargam
     _prevAccidentals = state.accidentals
     _prevMasterVolume = state.masterVolume
     _prevAudioEngine = state.audioEngine
     _prevShowBarNumbers = state.showBarNumbers
     _prevNoteEditorEnabled = state.noteEditorEnabled
+    _prevPracticeModeEnabled = state.practiceModeEnabled
+    _prevPracticeSummaryEnabled = state.practiceSummaryEnabled
+    _prevScoreOptions = state.scoreOptions
+    _prevPracticePlaybar = state.practicePlaybar
+    _prevPracticeFingering = state.practiceFingering
+    _prevFingerHints = state.fingerHints
+    _prevHandsApart = state.handsApart
+    _prevOctaveIn = state.octaveIn
+    _prevHandSize = state.handSize
+    _prevToPlayShows = state.toPlayShows
+    _prevFooterChord = state.footerChord
     _prevSaveTempoKeyChangesEnabled = state.saveTempoKeyChangesEnabled
     _prevTapTempoPadEnabled = state.tapTempoPadEnabled
     _prevTapTempoMode = state.tapTempoMode
     _prevTempoWarningsEnabled = state.tempoWarningsEnabled
     _prevTempoWarningDismissed = state.tempoWarningDismissed
+    _prevHandsHeard = state.handsHeard
+    _prevLessonNoticeSeen = state.lessonNoticeSeen
     _prevMetronomeVolume = state.metronomeVolume
     _prevCountInEnabled = state.countInEnabled
     _prevSkipEmptyBars = state.skipEmptyBars
@@ -1426,20 +1985,24 @@ const _unsubPrefs = useStore.subscribe((state) => {
     _prevCountInBars = state.countInBars
     _prevTempoCorrections = state.tempoCorrections
     _prevNoteEditorToolbarX = state.noteEditorToolbarX
+    _prevExplorerPositions = state.explorerPositions
+    _prevExplorerScales = state.explorerScales
     _prevNoteEditorToolbarY = state.noteEditorToolbarY
     _prevChordPrompterEnabled = state.chordPrompterEnabled
     _prevChordTranscriptionEnabled = state.chordTranscriptionEnabled
     _prevHideDemoFolder = state.hideDemoFolder
+    _prevOpenWithAddsToLibrary = state.openWithAddsToLibrary
+    _prevShowLyricsMark = state.showLyricsMark
+    _prevShowLanguageSwitcher = state.showLanguageSwitcher
+    _prevMenuLanguages = state.menuLanguages
+    _prevTranslationUpdates = state.translationUpdates
     _prevSplitBreakpointType = state.splitBreakpointType
     _prevSplitBreakpointNote = state.splitBreakpointNote
     _prevSplitBreakpointRangeStart = state.splitBreakpointRangeStart
     _prevSplitBreakpointRangeEnd = state.splitBreakpointRangeEnd
-    _prevShowHandLabels = state.showHandLabels
     _prevReflectPianoRollOnKeyboard = state.reflectPianoRollOnKeyboard
     _prevLoopRegionEnabled = state.loopRegionEnabled
-    _prevHandLabelMode = state.handLabelMode
     _prevShowHandLetters = state.showHandLetters
-    _prevPerformanceSplitSensitivity = state.performanceSplitSensitivity
     _prevRhMaxFingers = state.rhMaxFingers
     _prevLhMaxFingers = state.lhMaxFingers
     _prevShowOctaveLabels = state.showOctaveLabels
@@ -1452,7 +2015,13 @@ const _unsubPrefs = useStore.subscribe((state) => {
     _prevTooltipsEnabled = state.tooltipsEnabled
     _prevSupportNoteEnabled = state.supportNoteEnabled
     _prevExplorerPausesPlayback = state.explorerPausesPlayback
+    _prevMutedOnRoll = state.mutedOnRoll
+    _prevFitToWindow = state.fitToWindow
     _prevTrackVuColorEnabled = state.trackVuColorEnabled
+    _prevUnsavedWarningEnabled = state.unsavedWarningEnabled
+    _prevSaveTrackChangesEnabled = state.saveTrackChangesEnabled
+    _prevPortableKeyboards = state.portableKeyboards
+    _prevKeyboardMode = state.keyboardMode
     _prevAutoMuteNonKeyboard = state.autoMuteNonKeyboard
     _prevSettingsGroupsCollapsed = JSON.stringify(state.settingsGroupsCollapsed)
     _prevNoteEditorWalkthroughSeen = state.noteEditorWalkthroughSeen
@@ -1479,6 +2048,7 @@ const _unsubPrefs = useStore.subscribe((state) => {
   }
   if (
     state.noteNaming !== _prevNoteNaming ||
+    state.sargam !== _prevSargam ||
     state.accidentals !== _prevAccidentals ||
     state.masterVolume !== _prevMasterVolume ||
     state.masterCompEnabled !== _prevMasterCompEnabled ||
@@ -1487,11 +2057,24 @@ const _unsubPrefs = useStore.subscribe((state) => {
     state.audioEngine !== _prevAudioEngine ||
     state.showBarNumbers !== _prevShowBarNumbers ||
     state.noteEditorEnabled !== _prevNoteEditorEnabled ||
+    state.practiceModeEnabled !== _prevPracticeModeEnabled ||
+    state.practiceSummaryEnabled !== _prevPracticeSummaryEnabled ||
+    state.scoreOptions !== _prevScoreOptions ||
+    state.practicePlaybar !== _prevPracticePlaybar ||
+    state.practiceFingering !== _prevPracticeFingering ||
+    state.fingerHints !== _prevFingerHints ||
+    state.handsApart !== _prevHandsApart ||
+    state.octaveIn !== _prevOctaveIn ||
+    state.handSize !== _prevHandSize ||
+    state.toPlayShows !== _prevToPlayShows ||
+    state.footerChord !== _prevFooterChord ||
     state.saveTempoKeyChangesEnabled !== _prevSaveTempoKeyChangesEnabled ||
     state.tapTempoPadEnabled !== _prevTapTempoPadEnabled ||
     state.tapTempoMode !== _prevTapTempoMode ||
     state.tempoWarningsEnabled !== _prevTempoWarningsEnabled ||
     state.tempoWarningDismissed !== _prevTempoWarningDismissed ||
+    state.handsHeard !== _prevHandsHeard ||
+    state.lessonNoticeSeen !== _prevLessonNoticeSeen ||
     state.metronomeVolume !== _prevMetronomeVolume ||
     state.countInEnabled !== _prevCountInEnabled ||
     state.skipEmptyBars !== _prevSkipEmptyBars ||
@@ -1500,20 +2083,24 @@ const _unsubPrefs = useStore.subscribe((state) => {
     state.countInBars !== _prevCountInBars ||
     state.tempoCorrections !== _prevTempoCorrections ||
     state.noteEditorToolbarX !== _prevNoteEditorToolbarX ||
+    state.explorerPositions !== _prevExplorerPositions ||
+    state.explorerScales !== _prevExplorerScales ||
     state.noteEditorToolbarY !== _prevNoteEditorToolbarY ||
     state.chordPrompterEnabled !== _prevChordPrompterEnabled ||
     state.chordTranscriptionEnabled !== _prevChordTranscriptionEnabled ||
     state.hideDemoFolder !== _prevHideDemoFolder ||
+    state.openWithAddsToLibrary !== _prevOpenWithAddsToLibrary ||
+    state.showLyricsMark !== _prevShowLyricsMark ||
+    state.showLanguageSwitcher !== _prevShowLanguageSwitcher ||
+    state.menuLanguages !== _prevMenuLanguages ||
+    state.translationUpdates !== _prevTranslationUpdates ||
     state.splitBreakpointType !== _prevSplitBreakpointType ||
     state.splitBreakpointNote !== _prevSplitBreakpointNote ||
     state.splitBreakpointRangeStart !== _prevSplitBreakpointRangeStart ||
     state.splitBreakpointRangeEnd !== _prevSplitBreakpointRangeEnd ||
-    state.showHandLabels !== _prevShowHandLabels ||
     state.reflectPianoRollOnKeyboard !== _prevReflectPianoRollOnKeyboard ||
     state.loopRegionEnabled !== _prevLoopRegionEnabled ||
-    state.handLabelMode !== _prevHandLabelMode ||
     state.showHandLetters !== _prevShowHandLetters ||
-    state.performanceSplitSensitivity !== _prevPerformanceSplitSensitivity ||
     state.rhMaxFingers !== _prevRhMaxFingers ||
     state.lhMaxFingers !== _prevLhMaxFingers ||
     state.showOctaveLabels !== _prevShowOctaveLabels ||
@@ -1526,7 +2113,13 @@ const _unsubPrefs = useStore.subscribe((state) => {
     state.tooltipsEnabled !== _prevTooltipsEnabled ||
     state.supportNoteEnabled !== _prevSupportNoteEnabled ||
     state.explorerPausesPlayback !== _prevExplorerPausesPlayback ||
+    state.mutedOnRoll !== _prevMutedOnRoll ||
+    state.fitToWindow !== _prevFitToWindow ||
     state.trackVuColorEnabled !== _prevTrackVuColorEnabled ||
+    state.unsavedWarningEnabled !== _prevUnsavedWarningEnabled ||
+    state.saveTrackChangesEnabled !== _prevSaveTrackChangesEnabled ||
+    state.portableKeyboards !== _prevPortableKeyboards ||
+    state.keyboardMode !== _prevKeyboardMode ||
     state.autoMuteNonKeyboard !== _prevAutoMuteNonKeyboard ||
     JSON.stringify(state.settingsGroupsCollapsed) !== _prevSettingsGroupsCollapsed ||
     state.noteEditorWalkthroughSeen !== _prevNoteEditorWalkthroughSeen ||
@@ -1548,16 +2141,30 @@ const _unsubPrefs = useStore.subscribe((state) => {
     state.progressionVoicing !== _prevProgressionVoicing
   ) {
     _prevNoteNaming = state.noteNaming
+    _prevSargam = state.sargam
     _prevAccidentals = state.accidentals
     _prevMasterVolume = state.masterVolume
     _prevAudioEngine = state.audioEngine
     _prevShowBarNumbers = state.showBarNumbers
     _prevNoteEditorEnabled = state.noteEditorEnabled
+    _prevPracticeModeEnabled = state.practiceModeEnabled
+    _prevPracticeSummaryEnabled = state.practiceSummaryEnabled
+    _prevScoreOptions = state.scoreOptions
+    _prevPracticePlaybar = state.practicePlaybar
+    _prevPracticeFingering = state.practiceFingering
+    _prevFingerHints = state.fingerHints
+    _prevHandsApart = state.handsApart
+    _prevOctaveIn = state.octaveIn
+    _prevHandSize = state.handSize
+    _prevToPlayShows = state.toPlayShows
+    _prevFooterChord = state.footerChord
     _prevSaveTempoKeyChangesEnabled = state.saveTempoKeyChangesEnabled
     _prevTapTempoPadEnabled = state.tapTempoPadEnabled
     _prevTapTempoMode = state.tapTempoMode
     _prevTempoWarningsEnabled = state.tempoWarningsEnabled
     _prevTempoWarningDismissed = state.tempoWarningDismissed
+    _prevHandsHeard = state.handsHeard
+    _prevLessonNoticeSeen = state.lessonNoticeSeen
     _prevMetronomeVolume = state.metronomeVolume
     _prevCountInEnabled = state.countInEnabled
     _prevSkipEmptyBars = state.skipEmptyBars
@@ -1566,20 +2173,24 @@ const _unsubPrefs = useStore.subscribe((state) => {
     _prevCountInBars = state.countInBars
     _prevTempoCorrections = state.tempoCorrections
     _prevNoteEditorToolbarX = state.noteEditorToolbarX
+    _prevExplorerPositions = state.explorerPositions
+    _prevExplorerScales = state.explorerScales
     _prevNoteEditorToolbarY = state.noteEditorToolbarY
     _prevChordPrompterEnabled = state.chordPrompterEnabled
     _prevChordTranscriptionEnabled = state.chordTranscriptionEnabled
     _prevHideDemoFolder = state.hideDemoFolder
+    _prevOpenWithAddsToLibrary = state.openWithAddsToLibrary
+    _prevShowLyricsMark = state.showLyricsMark
+    _prevShowLanguageSwitcher = state.showLanguageSwitcher
+    _prevMenuLanguages = state.menuLanguages
+    _prevTranslationUpdates = state.translationUpdates
     _prevSplitBreakpointType = state.splitBreakpointType
     _prevSplitBreakpointNote = state.splitBreakpointNote
     _prevSplitBreakpointRangeStart = state.splitBreakpointRangeStart
     _prevSplitBreakpointRangeEnd = state.splitBreakpointRangeEnd
-    _prevShowHandLabels = state.showHandLabels
     _prevReflectPianoRollOnKeyboard = state.reflectPianoRollOnKeyboard
     _prevLoopRegionEnabled = state.loopRegionEnabled
-    _prevHandLabelMode = state.handLabelMode
     _prevShowHandLetters = state.showHandLetters
-    _prevPerformanceSplitSensitivity = state.performanceSplitSensitivity
     _prevRhMaxFingers = state.rhMaxFingers
     _prevLhMaxFingers = state.lhMaxFingers
     _prevShowOctaveLabels = state.showOctaveLabels
@@ -1592,7 +2203,13 @@ const _unsubPrefs = useStore.subscribe((state) => {
     _prevTooltipsEnabled = state.tooltipsEnabled
     _prevSupportNoteEnabled = state.supportNoteEnabled
     _prevExplorerPausesPlayback = state.explorerPausesPlayback
+    _prevMutedOnRoll = state.mutedOnRoll
+    _prevFitToWindow = state.fitToWindow
     _prevTrackVuColorEnabled = state.trackVuColorEnabled
+    _prevUnsavedWarningEnabled = state.unsavedWarningEnabled
+    _prevSaveTrackChangesEnabled = state.saveTrackChangesEnabled
+    _prevPortableKeyboards = state.portableKeyboards
+    _prevKeyboardMode = state.keyboardMode
     _prevAutoMuteNonKeyboard = state.autoMuteNonKeyboard
     _prevSettingsGroupsCollapsed = JSON.stringify(state.settingsGroupsCollapsed)
     _prevNoteEditorWalkthroughSeen = state.noteEditorWalkthroughSeen
@@ -1617,6 +2234,7 @@ const _unsubPrefs = useStore.subscribe((state) => {
     _prevProgressionVoicing = state.progressionVoicing
     window.electronAPI?.setPrefs?.({
       noteNaming: state.noteNaming,
+      sargam: state.sargam,
       accidentals: state.accidentals,
       masterVolume: state.masterVolume,
       masterCompEnabled: state.masterCompEnabled,
@@ -1625,11 +2243,24 @@ const _unsubPrefs = useStore.subscribe((state) => {
       audioEngine: state.audioEngine,
       showBarNumbers: state.showBarNumbers,
       noteEditorEnabled: state.noteEditorEnabled,
+      practiceModeEnabled: state.practiceModeEnabled,
+      practiceSummaryEnabled: state.practiceSummaryEnabled,
+      scoreOptions: state.scoreOptions,
+      practicePlaybar: state.practicePlaybar,
+      practiceFingering: state.practiceFingering,
+      fingerHints: state.fingerHints,
+      handsApart: state.handsApart,
+      octaveIn: state.octaveIn,
+      handSize: state.handSize,
+      toPlayShows: state.toPlayShows,
+      footerChord: state.footerChord,
       saveTempoKeyChangesEnabled: state.saveTempoKeyChangesEnabled,
       tapTempoPadEnabled: state.tapTempoPadEnabled,
       tapTempoMode: state.tapTempoMode,
       tempoWarningsEnabled: state.tempoWarningsEnabled,
       tempoWarningDismissed: state.tempoWarningDismissed,
+      handsHeard: state.handsHeard,
+      lessonNoticeSeen: state.lessonNoticeSeen,
       metronomeVolume: state.metronomeVolume,
       countInEnabled: state.countInEnabled,
       skipEmptyBars: state.skipEmptyBars,
@@ -1639,19 +2270,23 @@ const _unsubPrefs = useStore.subscribe((state) => {
       tempoCorrections: state.tempoCorrections,
       noteEditorToolbarX: state.noteEditorToolbarX,
       noteEditorToolbarY: state.noteEditorToolbarY,
+      explorerPositions: state.explorerPositions,
+      explorerScales: state.explorerScales,
       chordPrompterEnabled: state.chordPrompterEnabled,
       chordTranscriptionEnabled: state.chordTranscriptionEnabled,
       hideDemoFolder: state.hideDemoFolder,
+      openWithAddsToLibrary: state.openWithAddsToLibrary,
+      showLyricsMark: state.showLyricsMark,
+      showLanguageSwitcher: state.showLanguageSwitcher,
+      menuLanguages: state.menuLanguages,
+      translationUpdates: state.translationUpdates,
       splitBreakpointType: state.splitBreakpointType,
       splitBreakpointNote: state.splitBreakpointNote,
       splitBreakpointRangeStart: state.splitBreakpointRangeStart,
       splitBreakpointRangeEnd: state.splitBreakpointRangeEnd,
-      showHandLabels: state.showHandLabels,
       reflectPianoRollOnKeyboard: state.reflectPianoRollOnKeyboard,
       loopRegionEnabled: state.loopRegionEnabled,
-      handLabelMode: state.handLabelMode,
       showHandLetters: state.showHandLetters,
-      performanceSplitSensitivity: state.performanceSplitSensitivity,
       rhMaxFingers: state.rhMaxFingers,
       lhMaxFingers: state.lhMaxFingers,
       showOctaveLabels: state.showOctaveLabels,
@@ -1665,7 +2300,13 @@ const _unsubPrefs = useStore.subscribe((state) => {
       tooltipsEnabled: state.tooltipsEnabled,
       supportNoteEnabled: state.supportNoteEnabled,
       explorerPausesPlayback: state.explorerPausesPlayback,
+      mutedOnRoll: state.mutedOnRoll,
+      fitToWindow: state.fitToWindow,
       trackVuColorEnabled: state.trackVuColorEnabled,
+      unsavedWarningEnabled: state.unsavedWarningEnabled,
+      saveTrackChangesEnabled: state.saveTrackChangesEnabled,
+      portableKeyboards: state.portableKeyboards,
+      keyboardMode: state.keyboardMode,
       autoMuteNonKeyboard: state.autoMuteNonKeyboard,
       settingsGroupsCollapsed: state.settingsGroupsCollapsed,
       noteEditorWalkthroughSeen: state.noteEditorWalkthroughSeen,
@@ -1710,7 +2351,7 @@ const _unsubCollapse = useStore.subscribe((state) => {
 
   // Identity of the loaded FILE, not the midi object — a Tap Tempo grid swap
   // (setBeatGrid) makes a new midi object for the same file mid-playback
-  const fileId = state.midi ? ((state.midi as any)._raw ?? state.midi) : null
+  const fileId = state.midi ? ((state.midi as any)._origRaw ?? (state.midi as any)._raw ?? state.midi) : null
   if (fileId !== _prevMidiForCollapse) {
     _prevMidiForCollapse = fileId
     if (_drawersAutoCollapsed) {

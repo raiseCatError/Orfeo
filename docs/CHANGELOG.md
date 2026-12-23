@@ -5,6 +5,485 @@
      list of 2–4 one-line bullets, then ### New / ### Changed / ### Fixed.
      Newest version at the top. -->
 
+## [2.0] — 21. 12. 2026 — Practice mode
+
+**In short**
+- **Practice mode:** practise the piano part of a song using your USB keyboard. Orfeo plays the band, lights up the keys you need to play next, can wait for you when you need more time, and gives you a review of your performance afterwards.
+- **The Lesson arranger** turns any song into a lesson. It can split a piano part between your two hands, create a piano part when a song has none, and make simpler versions to help you get started.
+- **Left and right hands, now about 97 % right** (up from about 91 %), with a third as many mistakes. A new hand reader, trained on around 14,000 piano scores, does this directly on your computer.
+- **Other additions include** the score with finger numbers, a note-by-note review, progress over weeks, and a Library whose folders open beside it.
+
+### New
+
+**Practice mode**
+- **Practice mode.** A dedicated screen for practising a song's piano part with a USB keyboard, without the usual panels and controls getting in the way. To open it, load a song and click the piano icon beside the Tracks panel. The Library, the panels and the usual top bar make way for practice mode's own header above the music and its bar above the keyboard. When you exit, all tracks, sizes and panels return to exactly the way they were. Changes made in practice mode never alter your song or mark it as unsaved.
+- **Play along.** Play along with the song at any tempo, with or without the metronome:
+  - **Hands:** choose the left hand, right hand or both. Orfeo plays the other hand whenever you choose to practise one hand at a time.
+  - **Wait:** turn it on and the song pauses at your next notes, waiting until you've played them all. You can play them in any order, including one at a time. Wrong notes still sound, but they won't move the song forward.
+  - **Speed up:** starts at 60 % of the song's tempo and increases by 5 % after every two clean loop rounds, until it reaches the song's original tempo. A round counts as clean when you miss no notes, play no more than one extra key and don't keep the song waiting for long. Turn it off to return to the tempo you were using before.
+- **Spotlight.** Play the song through with both hands while it keeps moving, just as you would perform it on stage. Choose from three levels:
+  - **Apprentice** (rehearsal): any tempo, with the metronome available if you want it.
+  - **Maestro** (interpretation): no metronome, and no more than 20 % below the song's tempo.
+  - **Virtuoso** (performance): the song's original tempo, with no assistance.
+- **What you hear.**
+  - **The mix:** choose *Piano* (only your piano), *Focus* (your piano, bass and drums) or *Band* (all tracks). You can mute any track.
+  - **Your part:** silent by default, so you play it yourself. Click *My part* to hear it quietly as a guide.
+  - **Other keyboards:** an organ or a second piano in the band can appear on the piano roll in a faded version of its own colour. It is shown for reference only; Orfeo never asks you to play it.
+- **Key and tempo.** Transpose the song up or down in semitone steps. Slow the song down as you learn. Practice mode shows the tempo as a percentage of the original (for example, "80 % of the song"). Right-click the tempo to switch between BPM and percent.
+- **The song as a line of ticks** under the header, a tick every half second: click or drag to move through the song. Play, Stop (which returns to the start and opens your session review) and a loop set by bar numbers ("Loop bars 9–12") sit in the middle.
+- **To play and You play.** The bar above the keyboard shows the next chord to play, the current bar and the chord you're holding. Right-click the chord to show it on the keyboard. Settings › Practice › *To play* shows the song's chords or every note of your part.
+- **Orfeo listens.** Orfeo checks every key you press against your part and marks it as correct (including whether it was early or late), missed or extra. Chords in any order, rolled chords and repeated notes count. You won't see this feedback while playing: there is no score, no stars and no mistake counter.
+- **Session: Overview, Review and Progress.** A single window, opened from *Session* in the header, brings together three views.
+  - **Overview:** each time you stop, you'll get a short summary of how it went, starting with the good news, followed by *Next up* and the bars worth practising again. *Revisit* loops them.
+  - **Review:** your performance on the piano roll, note by note and bar by bar, with each note marked as: *On time*, *Early*, *Late*, *Missed*, *Extra notes*. Hear *Played* (your notes as you played them), *Score* (the part as written) or *Both*, and step back through earlier times.
+  - **Progress:** how your playing develops over days and weeks. Accuracy and tempo over time, the bars that need attention, the ones you play most, and your recent sessions. Each way of playing is compared only with itself.
+  - **Your numbers:** your practice data stays in Orfeo, not in the song file, and follows the song if you rename or move it. *Save* writes them to a table (CSV).
+- **Score and Split views.** Use VIEW to switch between the piano roll, the score and *Split*, which shows the score above the falling notes.
+  - **How the score looks:** both hands on two staves, displayed on a page that turns as you reach the bottom. The bar you're in is lit, and the notes you're on are in amber.
+  - **What it can show:** triplets, swing written straight, held notes as a second voice, pedal marks, chord names and finger numbers. Each can be switched on or off in Settings › Practice › Score.
+  - **How it's written:** *As written* or *Simplified*. Orfeo chooses a format for each song, but you can change it at any time.
+- **Fingering.**
+  - **Your own:** select notes in the Note Editor and press 1 to 5 (1 is the thumb), or use the right-click menu. Press 0 to clear a number. Your numbers are saved with the song without making a new version.
+  - **Where they show:** on the keys as you play them (VIEW › *Show on keyboard*) and above and below the notes on the score (*Show on notation*).
+  - **Suggested fingering** (Settings › Practice › Fingering, off at first): Orfeo suggests a finger for each note you haven't assigned one to. It follows the rules piano teachers use: scale fingerings in every key, the usual chord shapes, the thumb off the black keys, fast repeated notes taking turns. Choose your *Hand size*.
+  - **A suggestion only:** it shows hollow on the keys and grey on the score. Your own numbers always win, and a teacher's fingering is better.
+- **Lighted keyboards in practice mode.** Only the notes you need to play light up, a quarter of a second before you need them. While the song waits, the keys it waits for stay lit until you play them. With one hand chosen, only that hand lights.
+- **Notes beyond your keyboard.** If the song goes below or above your keyboard's range, practice mode tells you how many notes are out of reach and never waits for a key your keyboard doesn't have. Turn on **Play them an octave in** to bring those notes within reach. The falling notes, score, sound and lit keys all shift together. It's only for practising; the song stays as it is.
+- **Try any song, even before turning it into a lesson.** You can still open a song that isn't a lesson in practice mode. Both hands are available, with Orfeo estimating which hand should play each note. The card says what holds it back and offers **Make it a lesson**. Orfeo starts tracking your progress only after the song becomes a lesson. A song with no piano at all offers to play outside practice mode.
+- **A tour** shows practice mode the first time you open it. Replay it in Settings › Appearance › Onboarding tours.
+
+**Making lessons**
+- **The Lesson arranger.** A single place to turn any song into a lesson, one step at a time. The arranger displays only the steps needed for that particular song, in order. Open it from the Playback Editor's *Lesson arranger* tab, with right-click on a song in the Library › *Lesson arranger…*, or from practice mode with *Make it a lesson*.
+  1. **The piano part:**
+     - choose which piano tracks make the piano and which to leave out (Orfeo suggests, with the reason);
+     - join several into one;
+     - give the right sound to a track named for another instrument but playing as piano;
+     - when there's no piano, let Orfeo arrange one from the band.
+  2. **The hands:** Orfeo splits the piano part into left-hand and right-hand tracks, then loops each passage where it isn't sure about the hand assignment. Confirm with *The hands are right*, or choose *Fix notes* to move notes to the other hand. A counter shows how many places are left.
+  3. **Listen:** play the song through and watch the colours, then **Approve the hands**.
+  4. **Ready:** the song is a lesson. *Start practising*, or *Edit the lesson*.
+- **Your original file is never modified.** The lesson is a new version beside it, in your Library's Orfeo folder.
+- **A piano part for songs that have none.** The arranger can create a piano part for both hands using the band as its source:
+  - **Simple piano arrangement:** the left hand plays the bass line, the right hand the chords.
+  - **Arrangement with the melody on top:** the right hand plays the tune over the chords.
+  You choose which tracks provide the chords, bass and melody. The band continues playing alongside you; only the piano part is newly created.
+- **Versions of a song.** Once a song is a lesson, the final step in the arranger can also create a *Simple piano* or *Melody on top* version, each its own file. In practice mode, **Version** switches between them and the original. You keep your place, loop, hand, *Wait* and speed. File info says which version a file is and what it was made from, with **Open the original**. Library right-click › **Remove this version** sends a version Orfeo made to the Recycle Bin (never one of your own files).
+- **Hands apart.** In a part Orfeo arranged, the hands can meet on the same keys. With *Hands apart* on (practice mode › Hands), one of them plays an octave away there. It's only for practising; the song stays as it is.
+- **Edit the lesson.** The magic wand in practice mode opens the lesson for changes at the bars you were playing. Change notes, hands, fingering, tempo or key, then *Save the lesson* to go back to practice mode. It stays a lesson, still at the same bar.
+- **Chopped notes joined.** Some files write a long held note as a row of very short ones, faster than any hand can repeat a key. The arranger notices, and joins each row into one held note in the lesson it saves. Untick the line to leave them as they are. Only the piano is joined, never the band ([#65](https://github.com/Squarebow/Orfeo/issues/65), thanks to Colin (CStarker)).
+- **Join notes in the Note Editor.** For any other notes: select them, right-click › **Join notes**. Notes on the same key that follow straight on become one held note ([#65](https://github.com/Squarebow/Orfeo/issues/65)).
+- **The arranger also flags issues that may affect a lesson:**
+  - a silent start (*Skip it*);
+  - a tempo that drifts from the bar lines (*Tap along*);
+  - a beat written in the wrong metre (*Use the drums' beat*);
+  - a piano part copied from a Guitar Pro file, written for a guitar's strings.
+  None of these issues prevent you from practising.
+- **The demo songs come as lessons.** The two classical piano demos open ready to practise, with their own two hands. More lessons coming soon!
+
+**Reading the hands**
+- **A trained model for hand detection: about 97 % of notes in the right hand, up from about 91 %.** Orfeo now has a small neural network that learned which hand plays each note from about 14,000 public-domain piano scores written on two staves.
+  - **Tested on music it had never seen during training:** over 570,000 notes. Orfeo 1.8 put about 91 % of them in the right hand, the new reader about 97 %. It was better on every set of music it was tested on: piano scores, songs, and pianists' own fingering from recordings.
+  - **On your computer:** it runs inside Orfeo, the same on every computer. The file is 312 KB in size. It ships inside the app, adds nothing to download separately, and the installer compresses it further. Nothing about your songs is sent anywhere.
+  - **How it works:** it reads each piano part forwards and backwards, note by note, and says how sure it is. The arranger asks you only about the places it isn't sure of.
+  - **Ahead of time:** it reads your whole Library once in the background (pausing while a song plays), so songs open as quickly as before.
+  - **Thanks to the music it learned from:** the scores come from [PDMX](https://github.com/pnlong/PDMX), a collection of about 250,000 scores shared on MuseScore, gathered by Phillip Long, Zachary Novack, Taylor Berg-Kirkpatrick and Julian McAuley (UC San Diego). Orfeo used only the piano scores marked public domain or CC0, so thanks also to every arranger who shared them.
+  - **Thanks for the testing:** the hand assignments were checked against the [PIG piano fingering dataset](http://beam.kisarazu.ac.jp/research/PianoFingeringDataset/) by Eita Nakamura, Yasuyuki Saito and Kazuyoshi Yoshii, used with their permission for testing only; the model never learned from it.
+
+**Library and playlist**
+- **One playlist, two views.** The practice queue now adapts to the mode you're using:
+  - in playback, **Songs** and **Lessons** (lessons carry a cap icon);
+  - in practice mode, **Lessons** and **To prepare** (songs that can become lessons).
+  The arrows and the end of a song follow the view you're in. *Add practice-ready songs* adds every lesson Orfeo found in your Library, one version of each song. When a song becomes a lesson, the lesson takes its place in the playlist.
+- **Moved songs keep their tags, queue place and practice history,** even when moved or renamed outside Orfeo: Orfeo recognises them by their notes.
+
+**Other**
+- **Install with winget.** On Windows you can now install Orfeo with `winget install SquareBow.Orfeo` and keep it current with `winget upgrade SquareBow.Orfeo`. Each new version reaches winget on its own, usually within a day. See [Install with winget](https://github.com/Squarebow/Orfeo/blob/main/docs/INSTALLATION.md#install-with-winget).
+- **Reset settings.** Settings › Reset restores all options to their default values, as on a fresh install, and shows the onboarding tours again. Your Library, tags, favourites, playlist, practice history and keyboards stay.
+- **Settings › Community.** Find everything you need to get involved in one place: help translate Orfeo, and join the others on Reddit, GitHub or the website's manual.
+- **Orfeo now lets you know when new text needs translating.** After an update, any newly added text appears in English until a translation is available. Settings › Language shows how many new strings are waiting for translation in your language, with a link to help translate them.
+
+### Changed
+- **Hand colours are now automatic.** The *Hand Assignment* switch is gone. Whenever a song has a piano part, its left and right hands appear in their own colours on the piano roll and keyboard. Other keyboards keep their individual colours. *Max fingers* moved to Settings › Practice › Practice tools.
+- **The Tracks panel names the hands** on a piano split into two ("Right hand · Acoustic Grand Piano").
+- **The song's name at the top** leaves out Orfeo's version number. A version Orfeo arranged says which it is ("· Simple piano"); hover for the full file name.
+- **Settings sits under the logo,** one click away, with Language beside it when the switcher is on.
+- **The tempo label keeps its width** when you switch between BPM and percent.
+- **Both Explorers shrink to fit** above the chord display when App Zoom is high, never below 85 %. A grip in the corner sets the size by hand, and a double-click on it goes back.
+- **Folders in the Library now open in a panel beside the folder list.** The folder's songs appear above the piano roll in a separate, scrollable panel that points back to the folder. This keeps the list from expanding downwards and pushing your other songs out of view. It closes when you open a song from it, with ×, Esc, a click on the piano roll or on the folder again.
+- **The folder your song is in is highlighted** in the Library, and the song's name at the top of the list has the whole line to itself.
+- **Search, filters, tags and folders stand together in one block** at the top of the Library, and folders stay there while you search. Library and Setup are no longer underlined.
+- **The right-click menu on a song has headings**: Files, Practice and Move to folder, which opens with a click. Export to audio moved up to the files.
+- **File info is wider than tall**, with two details to a line, and shows a song's practice in short.
+- **Everything you can move shows it**: a grip in the top left corner of every window and floating bar, and one in the bottom right corner of the windows you can resize.
+- **Tooltips break into lines of about the same length**, in a box no wider than its text.
+- **Setup** puts *Practice mode & tools* together with the switch on top, and no longer lists Chord tracking (it stays in Settings › Chords & Notation).
+- **Note names on the keys** are a size bigger and darker.
+- **Settings › Language › Translations: "New translations" is now "Update available"**: the language has newer words than the ones your Orfeo is using. It no longer appears when only new English texts were added and there is nothing new to download.
+- **Updated parts:** Electron 44.13 and Vite 6.4.6 (security updates), and the build tools' security fixes, thanks to Rafael Carvalho (Shishudy) ([#54](https://github.com/Squarebow/Orfeo/pull/54)).
+
+### Fixed
+- **Saving could lose a song's key.** A song in G major, for example, opened in C after it was saved. Every save now keeps the key, and versions saved before read their key back.
+- **Hidden characters at the end of track names** are cleaned when a song opens.
+- **A lesson no longer carries the folder of the song it came from,** only its name, so a lesson you share doesn't show your folders. Older lessons are cleaned by their next save.
+- **Menus and popups missed clicks while the song played,** and the practice queue's list stayed open when you clicked in the header. Any open list or menu now closes when you click anywhere outside it.
+- **Track colours in the Tracks panel and the Mixer match the piano roll.** Piano tracks played by the left and right hand showed a colour of their own there; they now show the hands' colours.
+- **Lock-a-Chord lit other keys too when you picked an inversion**, in the colours of the tracks, if the song was paused with *Reflect piano roll on keyboard* on. Only the chord you look at is lit now.
+- **Delete in the Note Editor could miss selected notes that had scrolled out of view.** It now deletes the whole selection.
+- **The Note Editor's right-click menu ran off the bottom of the window** when you clicked low on the piano roll. It now always opens whole, above the keyboard.
+- **Turning Focus on while the Playback Editor was open counted as an edit**: the tracks Focus hides for the moment were then saved as muted and hidden. Focus no longer changes what is saved.
+- **The piano roll left an empty strip at the top**: notes coming up appeared a moment late, below the top edge. They now fall in from the very top ([#61](https://github.com/Squarebow/Orfeo/issues/61), thanks to Limor Schweitzer (limor666)).
+- **Notes held for a long time disappeared from the piano roll** while they were still sounding. They now stay until they end.
+- **With the playbar off, the yellow loop sat in the wrong place**: it played a different stretch than it showed, and turning the playbar off slid all the notes down. Now the notes coming up stay where they are, the roll reaches down to the keyboard, and the loop, bar numbers and Note Editor clicks line up with the notes, in practice mode too ([#61](https://github.com/Squarebow/Orfeo/issues/61), thanks to Limor Schweitzer (limor666)).
+- **Key lights didn't follow a loop with the GM sound engine**: when a loop went back to its start, the music restarted, but the on-screen keys and lighted keyboard continued through the rest of the song. They now start over with the loop, on every lighted keyboard (thanks to Sebastien for the report).
+
+## [1.8.3] — 2. 12. 2026 — Guitar Pro files and small keyboards
+
+**In short**
+- Guitar Pro files keep their track names, and every instrument keeps its own sound.
+- Free piano scores with "up" and "down" staves show the two hands in the right colours.
+- Small keyboards (25, 37 and 49 keys) float with keys of a normal size; Orfeo remembers docked or floating between launches.
+
+### Changed
+- **Small keyboards (25, 37 and 49 keys) always float now, with keys of a normal size.** Docked across
+  the bottom of the window, their few keys grew enormous. They now sit in a shorter floating window
+  with keys as wide as a 61-key keyboard's, and the falling notes are as narrow as a 61-key keyboard's
+  too. They open below the Playbar (which stays on for them, whatever Show Playbar says), and where you
+  move them is kept until you close Orfeo. 61, 73 and 88 keys keep docking or floating as you last had
+  them, and Orfeo now remembers that between launches.
+
+### Fixed
+- **Guitar Pro files lost their track names** when Orfeo opened them: every track came in unnamed. The
+  names from the file ("Piano Bass", "Vocals", "Strings 1" …) now stay.
+- **In a Guitar Pro file with many tracks, one instrument could play with another one's sound**: two
+  instruments ended up on the same channel, so a piano part could sound like strings. Every instrument
+  now has a channel of its own.
+- **A piano written in Guitar Pro as two tracks, one per hand** ("Melody" and "Bass", "treble" and
+  "bass", or "Piano" twice) now comes in as one piano with two staves, the upper one the right hand.
+- **A piano score exported with its staves named "up" and "down"** (as many free classical scores are)
+  had each staff's hands guessed on its own, so with Hand Assignment on both colours were spread over
+  both staves. The two staves are now read as the two hands.
+- **With Hand Assignment off, a two-track piano showed the upper staff in the left hand's colour** and
+  the lower staff in the right's. The track that plays the right hand now gets the right hand's colour.
+- **On a first start, "Set your MIDI folder" went on blinking** after the welcome tour was closed and
+  while the folder was being chosen, so it looked like a tour step left open. It now blinks only until
+  it's clicked, and not while a tour is showing.
+
+## [1.8.2] — 22. 11. 2026 — Minimising the window
+
+**In short**
+- Minimising Orfeo's window no longer shows an error and leaves Orfeo stuck.
+
+### Fixed
+- **Minimising the window showed "A JavaScript error occurred in the main process"** and left Orfeo not
+  responding (new in 1.8.1, from fitting Orfeo to small windows). Minimising, restoring and maximising
+  now work as before.
+
+### Changed
+- **Updated parts:** Electron 44.10.2 (fixes and security updates of the browser engine), GSAP 3.15.1 and
+  the Lucide icons 1.70.
+
+## [1.8.1] — 22. 11. 2026 — Fixes, and Orfeo fits smaller windows
+
+**In short**
+- Orfeo now shrinks to fit smaller windows and laptop screens, so nothing in the top bar is cut off.
+- Tempo changes during playback, loops and the metronome stay in step.
+- Fewer extra versions when saving, and a window that stops responding can always be closed.
+- A new switch keeps muted tracks visible on the piano roll.
+
+### New
+- **Fit to small windows.** In a window narrower or shorter than Orfeo's full layout, everything (text,
+  icons, bars, keyboard) now shrinks together just enough to fit, instead of the ends of the top bar
+  being cut off. On a full-HD screen nothing changes. Laptops with Windows display scaling at 125 % or
+  150 % count as smaller windows too, so Orfeo looks a little smaller there but shows everything. App
+  Zoom (Ctrl + / Ctrl −) works on top as before. Turn it off in Settings › Appearance › *Fit to small
+  windows*. The smallest window is now 1280 × 680 (it was 900 × 600, too small to use), and App Zoom
+  goes up to 150 % on a full-HD screen.
+- **Muted tracks stay on the roll.** A new switch in Settings › Playback (off by default): when it's on,
+  muting a track only silences it and its notes stay on the piano roll. The keyboard, step-through and
+  the Mixer still leave muted tracks out.
+
+### Changed
+- **Right-click the tempo** in the top bar to switch between BPM and a speed in percent. In percent the
+  label reads SPEED %.
+
+### Fixed
+- **Saving made a new version too often.** Now only a change to the music makes a new version (deleting,
+  splitting or merging tracks, changing notes, saving a tempo or key change). Instruments, colours,
+  names, mute, the Mixer and hands save into the same Orfeo copy. Your original file is never touched.
+- **A tempo change while the song plays moves everything at once.** Changing the tempo mid-song changed
+  the sound, but the piano roll kept falling at the old pace until you paused, and the metronome drifted.
+- **The metronome stays on the beat** through loops going round, jumps in the song and tempo changes.
+- **Stepping with ← / → lit keys in the wrong colours.** In a piano split into a left-hand and a
+  right-hand track, stepping lit each key in the track's colour instead of the hand colours on the roll.
+  The keys now always match the roll's colours, playing, paused or stepping.
+- **A window that stops responding can always be closed.** If Orfeo doesn't answer within 5 seconds of
+  closing, it asks whether to wait or close it.
+- **Linux: Wayland with an NVIDIA graphics card.** The window drew once and then froze. Orfeo now starts
+  through XWayland on that combination.
+- **The passage loop in the Note Editor's hand check** can be dragged wider or narrower.
+
+## [1.8] — 19. 11. 2026 — Tags, a practice queue, smarter hands and lighted keys
+
+**In short**
+- Tag your songs, plan a practice queue in the top bar, and see at a glance which songs have lyrics.
+- Left and right hands are far more accurate, and Orfeo tells you how sure it is and which passages to check.
+- Keyboards with lighted keys show the song's notes, Orfeo learns your keyboard's size, and the keyboard bar adds 25, 37 and 49 keys.
+- One EDITS badge for everything unsaved, Sargam note names, double-click to open MIDI files, and Orfeo ready for translation.
+
+### New
+- **Sargam note names.** Settings › Chords & Notation › Display system has a fifth choice,
+  Sargam (Sa re Re ga Ga Ma Ma′ Pa dha Dha ni Ni), in Latin letters or Devanagari. The keys
+  and the notes on the piano roll take Sargam names counted from Sa, which follows the song's
+  key or sits where you set it, and stays there from song to song. Chord and key names stay
+  Western.
+- **Orfeo in your language.** Turn on *Show language switcher* in Settings › Language for a menu
+  under the logo with English plus the languages you tick there, and *Follow system language* picks the one your computer uses. A
+  language can be chosen once people have translated 80 % of it; Settings › Language shows how
+  far each one has come on Weblate and links to it. Translation is just starting, so for now the
+  menu holds English only: want Orfeo in your language? Start translating it on Weblate, and it
+  appears in the menu as soon as it's ready. New translations can arrive between Orfeo versions (choose
+  *Download now*, or *Wait for new version of Orfeo*). Thanks to Jacky Jiang (FreeGoStudio) for the
+  groundwork.
+- **Your keyboard's own lights.** A keyboard with lighted keys can now show the song's notes
+  as they play, just as the on-screen keyboard does: shown tracks only, never the keys you
+  press yourself. Turn on Settings › MIDI Keyboard › Key lights, then choose how for each keyboard:
+  *Yamaha* (channel 1), *Casio, Akai* (channel 3) or *Note messages* on any channel;
+  *PartyKeys*, recognised by itself, with each note in its track or hand colour; or the ways
+  of their own for *LED strips and iPiano*, *The ONE Smart Piano* (and Piano LED Plus) and
+  *Vangoa*. *Try it* lights a scale to check, and the card explains step by step how to find
+  the channel of a keyboard that isn't listed. Orfeo leaves
+  every keyboard dark when it closes.
+- **Orfeo learns your keyboard's size.** The first time you plug in a USB keyboard, a small
+  window asks you to press its lowest key, then its highest. Orfeo says thank you, closes the
+  window by itself and remembers the range for that keyboard, separately for each keyboard you
+  own. The on-screen keyboard then switches to 61, 73 or 88 keys, the smallest that holds every
+  key of the one you're playing; you can still pick another size. Settings › MIDI Keyboard shows
+  each keyboard's range, with *Measure again* if you want to redo it.
+- **Open MIDI files with a double click.** Orfeo now offers itself as the app for .mid, .midi and
+  .kar files on Windows, macOS and Linux. Make it the default once, and a double click opens the
+  song in Orfeo, in the window that's already open if there is one. Settings › MIDI Files &
+  Library › Open with Orfeo explains how for your system, and Add to Library on double click
+  also copies each song into your Library, as dropping a file does.
+- **See which songs have lyrics.** Settings › MIDI Files & Library › Show files with lyrics puts a
+  small amber microphone beside every song that carries lyrics, .kar and MIDI files
+  alike, whatever the file is called. Orfeo checks the Library quietly in the background, never
+  while a song plays, and remembers what it found.
+- **Tags for your songs.** Label songs your way (style, difficulty, what you're practising) with
+  right-click › Tags…, on one song or a whole selection, and make new tags right there. The row
+  under All / ★ holds the tags you choose with ▾ (a few ready-made ones to start): click one to
+  show only its songs, and several together show the songs that have all of them. The search
+  finds tags too.
+  Settings › MIDI Files & Library › Tags renames and deletes them. Tags are Orfeo's own notes:
+  your files are never renamed or changed.
+- **A practice queue.** Plan a session: Settings › MIDI Files & Library › Practice queue adds a
+  Practice queue button to the top bar, after the key, showing how many songs are queued. Click
+  it to drop down the queue; your Library's folders stay as they are. Add
+  songs with right-click › Add to practice queue (always there: it switches the queue on by itself) or by dragging them onto the button. Drag to reorder, and move
+  through them with Alt + ↓ / ↑ or the queue's buttons. When a queued song ends, Orfeo can ask
+  what's next, play the next song after a short countdown, repeat the song, or wait. The queue
+  is still there the next time you open Orfeo.
+- **Two short tours for new users.** Each opens with a welcome card listing the stops ahead.
+  On a first start, Orfeo points out where your songs are, how to open one, what a right-click
+  on a song offers, the sound engine and the MIDI keyboard. The first time a song opens, a
+  second tour ("Create your first lesson") shows the Tracks panel, play, tempo and the
+  metronome with its count-in, looping, the chord name, the two Explorers and the Playback
+  Editor, Note Editor and Mixer. Each step is one small card with Next, Back and ✕ (or Enter, the arrow keys and
+  Esc), and the song never starts behind it. Each tour shows once, only on a new install, so
+  updating from an earlier version changes nothing. Settings › Appearance › Onboarding tours shows either
+  one again.
+- **Your unsaved edits at a glance.** An EDITS badge next to the song length counts the changes
+  you haven't saved yet. Hover it for the list, grouped by where you made them; click it to save
+  them all at once or let them go. Closing or opening a song with unsaved changes asks once, in one
+  window (*You have unsaved changes*), instead of a separate question from each tool.
+- **Save track changes.** Settings › Editing, on from the start. What you change in the Tracks
+  panel (showing or hiding tracks, keyboard lights, mute) is saved with the song: it counts in the
+  Edits badge, and a line under the track list says how many you've made, with a link to save them.
+  Turn it off to keep those changes for this session only, so the song opens as before next time.
+- **How sure Orfeo is about the hands, and where to look.** When Orfeo works out the hands itself,
+  the Playback Editor and the Note Editor now say how likely they are right ("about 95%") and how
+  many passages are worth a look. *Check the passages* opens the Note Editor on the first one and
+  loops it, with three choices right in the editor's HANDS section: listen, *The hands are right*,
+  or fix it by hand. The Note Editor now always opens with Hand mode on. Keeping the hands
+  counts as an edit: it can be undone, and once saved the song never marks that passage again.
+- **Portable keyboards.** Settings › Virtual Keyboard › Portable keyboards adds the sizes of small
+  studio keyboards, 25, 37 and 49 keys, to the left of 61, 73 and 88 in the keyboard bar, with
+  octave buttons to move them like on the real thing. Notes beyond their edges show fainter on the
+  key with the same name inside. A small USB keyboard picks its own size when it's on. Every size
+  change, on any keyboard, now glides: the keys and the falling notes scale together.
+
+### Changed
+- **A wider Library, if you like.** Drag the Library's right edge to make it up to a quarter
+  wider, so long song names and tags have more room. Double-click the edge for the
+  usual width. Setup keeps its width, and in a small window the Library stays as it was so the
+  piano roll never loses space.
+- **Settings › MIDI Files & Library** is laid out afresh, and Chord Transcription's description
+  now says what it does: when it's on, a song's file icon makes the chord chart.
+- **Left and right hands, much more accurate.** A piano written on two staves (how MuseScore,
+  Sibelius and Finale export it) now takes its hands straight from the staves: upper staff
+  right hand, lower staff left, note for note. When a piano comes as one track, Orfeo now
+  follows where the hands divide through the song, looking a moment ahead and behind, so
+  wrong notes are less than half as many as before and a whole piece can no longer end up on
+  the wrong hand. An oom-pah or stride left hand (a bass note, then a chord) keeps its chords
+  in the left hand. A melody that never plays two notes at once stays in one hand. Every
+  keyboard part of a band song gets its own hands, so an organ, a second piano or a track of
+  chord symbols no longer takes over the piano's left hand. Notes you moved to the other hand
+  yourself keep their hand; everything else is worked out afresh the first time a song opens.
+  A fast right-hand run over a held left-hand chord keeps its notes in the right hand, and a
+  tune that dips down toward the left hand stays in the right.
+- **Chord names for a piano on two staves.** Its two staves are now read together as one
+  instrument. Before, the lower staff could be taken for a bass line and the upper one for the
+  melody, so the chord was read from the wrong notes.
+- **The Mixer's changes are saved with your other edits** and counted in the Edits badge; the
+  Mixer no longer asks on its own when you close it.
+- **Software MIDI cables stay out of the keyboard list.** Ports such as loopMIDI, LoopBe, a
+  Windows MIDI loopback, the Mac IAC bus or Linux's Midi Through only pass notes between apps
+  and have no keys. Settings › MIDI Keyboard no longer lists them, so they never become the
+  keyboard Orfeo follows, never ask for their lowest and highest key and never switch Low
+  latency on. A keyboard you've unplugged can be taken off the list with *Forget*; it comes
+  back by itself the next time you plug it in, with its keys and lights as you set them.
+
+### Fixed
+- **Saving never throws away your other unsaved changes.** Saving notes from the Note Editor, or
+  saving from the Playback Editor, used to reload the song and lose unsaved changes from the Mixer,
+  the Tracks panel or the tempo. They now stay, still unsaved, until you save or discard them.
+  Switching *Skip empty bars* on or off keeps them too.
+- **Orfeo's settings survive a crash.** A power cut or crash while Orfeo saved its settings could
+  leave the settings file empty, and Orfeo started over with your tags, favourites, tapped tempos
+  and keyboards gone. Settings are now written so the file is always whole, with a backup of the
+  last good one.
+- **Tooltips no longer stay on screen** after dragging a Mixer strip or closing the Mixer.
+- **The Library's scroll bar can be dragged again**; it sat right next to the edge that widens the
+  Library, which took over the click.
+- **Saving from the Playback Editor no longer splits a staff between the hands.** A piano
+  written on two staves kept its hands only until the next save, which then divided each staff
+  between both hands. Merging a piano's two staves into one track now keeps the hands they had.
+- **A piano opened from MusicXML, Guitar Pro or Capella now gets its hands from its staves too.**
+  Opening the file merged the piano's two staves into one part, so Orfeo had to guess which notes
+  belong to which hand. Each staff now stays its own part, as when the notation program saves a
+  MIDI file itself. Thanks to Rafael Carvalho (Shishudy) for finding it and sending the fix.
+
+## [1.7.3] — 12. 11. 2026 — The Explorers hear your keyboard, a bigger Settings window
+
+**In short**
+- Hold a chord on your keyboard and both Explorers name it; the Scales Explorer also shows which scales it belongs to.
+- The Settings window opens larger, with bigger text, and resizes from any edge or corner.
+- The tempo can show as a speed in percent instead of BPM.
+- Songs and folders that are shortcuts (symbolic links) now show in the Library.
+
+### Changed
+- **The Chords Explorer follows your keyboard.** With the Explorer open, hold three or more
+  notes on a connected keyboard: it names the chord, picks its root and tile, and lights it in
+  the shape you played, inversion included, without playing it again. A chord that's only in
+  Extended switches the list there, and a notes or hand filter or a search that would hide it
+  is cleared. Notes that make no chord light up with their names instead.
+- **The Scales Explorer shows where a chord belongs.** Hold a chord and the row under the chord
+  tiles names it, with its inversion and the notes you hold, left to right (C/E 1st inv
+  (E G C)), and lists the scales it fits, the likeliest first. Click one to choose that key.
+- **A bigger, resizable Settings window.** It opens larger on a big screen, and everything in
+  it, text, cards and controls, grows with it, so it's much easier to read. Drag any edge to
+  make it wider or taller, or a corner to resize it in proportion; double-click an edge for
+  the size it opened at. It stays clear of the top bar, and remembers its size and place.
+- **Tempo as a speed in percent.** Settings › Playback › Tempo display shows the tempo at the
+  top as BPM, as before, or as a speed against the song's own tempo: 100 % as written, 50 % at
+  half speed. The arrows step by one percent and you can type a speed, just as with BPM. The
+  number keeps the same room whatever it shows, so nothing beside it moves as it changes.
+
+### Fixed
+- **Linked songs and folders show in the Library.** A Library folder whose songs are shortcuts
+  (symbolic links) to files kept elsewhere, for example an index by artist pointing into one
+  big collection, came up empty: only real files loaded. Links to songs and to folders are now
+  followed, a linked folder appears in the folder list, a link whose file is gone is skipped,
+  and a folder linked back into itself no longer keeps the scan going round forever. Thanks to
+  Jon Drews.
+
+## [1.7.2] — 9. 11. 2026 — Songs end with the music, close buttons that work
+
+**In short**
+- A song no longer runs on in silence for minutes after its last note.
+- Close buttons on popups over the top bar work wherever you click them.
+- Clearer install notes for Linux, and Orfeo's license as the standard text.
+
+### Changed
+- **Orfeo's license is the standard GPL text, word for word**, and the Licenses window shows
+  it exactly as written. The extra permission for the animation library Orfeo uses now sits
+  at the top of the list of other people's code that comes with Orfeo.
+- **Linux install notes** now say that the AppImage needs the FUSE 2 library, with the
+  command to install it.
+- **Building Orfeo yourself:** `npm run dev` fetches what it needs on a fresh copy.
+
+### Fixed
+- **No more minutes of silence after a song ends.** A few MIDI files hold a single drum hit far
+  past the music (a lost release, left from when the file was made), so the song kept running
+  in silence long after its last note. A drum hit now counts only for as long as it can sound,
+  so the song ends with the music, with a few seconds to spare for a last cymbal to ring out.
+- **Close buttons work wherever a window sits.** On Windows and Linux, a popup over the top
+  bar (Settings on a smaller screen, or any window dragged up) only answered clicks in a few
+  spots, so its close button often seemed dead. Every popup, menu and dialog now takes clicks
+  everywhere, and the top bar still moves the window when nothing covers it.
+
+## [1.7.1] — 7. 11. 2026 — Unsaved changes warning, licenses in the app, fixes
+
+**In short**
+- Orfeo now warns you before unsaved changes to a song are lost, when you close it or open another song.
+- Licenses are now in the app, and the demo songs are replaced with freely licensed versions.
+- Popups can be moved aside, and Space works straight after using the position bar.
+- Fixes for the metronome in 6/8, 9/8 and 12/8, the Scales Explorer, the Playback Editor and file windows on Mac.
+
+### Changed
+- **Demo songs.** Replaced with freely licensed versions. The credits are in `THIRD_PARTY_LICENSES.md`. Thanks to Kevin Lappe.
+- **A warning before changes are lost.** Closing Orfeo, opening or dragging in another song, or closing the Playback Editor with its X now tells you about track, Mixer and Playback Editor changes that aren't saved. You can turn this off in Settings, under Editing.
+- **Popups you can move.** Drag a popup aside to see the song behind it. Their buttons now sit on the left, and Space no longer starts the song while one is open.
+- **Licenses in the app.** Every download now includes Orfeo's license and the third-party notices. Read them from the *Licenses* link at the bottom of Settings. Thanks to Kevin Lappe.
+
+### Fixed
+- **Closing the Playback Editor with unsaved changes.** The warning now offers Save & Reload itself, instead of only telling you about it.
+- **The metronome in 6/8, 9/8 and 12/8.** It clicked every eighth note, so 12 clicks a bar in 12/8. The metronome and count-in now click the beats you feel: 2, 3 and 4 a bar.
+- **Space after moving the position bar.** Clicking or dragging the position bar left it holding the keyboard, so Space did nothing until you clicked somewhere else, and an amber frame appeared around it. The same went for other sliders.
+- **Rating Orfeo in the Microsoft Store.** The review window now opens inside Orfeo, as intended, instead of sending you to the Store page.
+- **Songs that skip empty bars at the start.** A note repeated exactly where the song now begins could lose its length, along with the repeats after it.
+- **Scales Explorer: a chord no longer plays over the scale.** Clicking a key plays its scale note by note; a chord or progression started during that now stops the scale, so you only hear the chord. Thanks to InAnYan.
+- **New Folder on Mac.** The window for choosing your MIDI folder now lets you create one. Thanks to InAnYan.
+- **File and folder windows stay with Orfeo.** Windows for opening and saving files could end up separate from Orfeo, which stayed clickable behind them. They now belong to Orfeo's window, and on a Mac they slide down from it. Thanks to InAnYan.
+- **The Playback Editor follows the Tracks panel.** Unmuting a track while the editor was open left its row dimmed and marked as excluded until you closed and reopened the editor. Mute, the eye and the keyboard icon now reach the editor straight away.
+
+## [1.7] — 6. 11. 2026 — Orfeo for Mac and Linux, rebuild tempo, bars of any length
+
+**In short**
+- New: Orfeo now runs on Mac, and on Linux as an experiment.
+- New: fix a song's tempo and bars yourself: tap to rebuild them, set bars of any length, or copy them from a better version of the song.
+- New: show the Library song first, type a tempo, and see a dot when a new version is out on Mac, Linux and portable copies.
+- Native now sounds like Studio, and audio exports are safer, with clearer messages when something goes wrong.
+
+### New
+- **Orfeo for Mac.** Every release now has downloads for Apple Silicon and Intel Macs, as a disk image or a zip. The first time you open a new version, macOS asks you to allow it once in *System Settings › Privacy & Security*. Mac versions don't update by themselves: *Check for updates* opens the download page. Sound: GM and Studio. Thanks to raiseCatError.
+- **Orfeo for Linux (experimental).** Every release now has Linux downloads for x64 computers: a `.deb` (Ubuntu, Debian, Mint…), an `.rpm` (Fedora, openSUSE…) and an AppImage. They're checked to start, but not yet tested on real Linux machines with a keyboard — reports welcome. Sound: GM and Studio.
+- **Song first in the Library.** A new button beside the favorites shows *Artist - Song* files as *Song — Artist*, sorted by song title, and back again with one click. It only changes what you see: your files keep their names. Files that aren't named *Artist - Song* stay as they are.
+- **Rebuild tempo.** For a song whose tempo or bar lines are wrong from the start, *File Info* now has a *Rebuild tempo* button. The song plays from the beginning so you can tap the beat, and one tempo then replaces any you kept before. Cancel and nothing changes. The file itself is never touched.
+- **Bars of different lengths.** After tapping a tempo, type how many beats are in a bar, or a repeating pattern like *3 3 3 4* for songs that keep changing. To change the bars at one point in a song, right-click the TAP pad and choose *Change bars from here*. The time panel, bar lines and metronome all follow. If the music repeats over a length your bars can't fit, the Tap result says so and offers a pattern to try.
+- **New version dot.** Mac, Linux and portable copies can't update themselves, so a blinking dot on the update button now tells you when a new version is out. Click it to open the download page.
+- **Copy bars from another version.** If your Library has a better copy of a song, *File Info* can use its bars and tempo for this one. Orfeo compares the notes, lines the two files up, and lets you listen before you keep it. Your files aren't changed.
+- **Type a tempo.** Double-click the BPM number, type the tempo you want and press *Enter*.
+- **Two meters for two hands.** With *Hand Assignment* on, a single piano track played by both hands shows a blue and a pink meter side by side in the Tracks panel, each following its own hand.
+
+### Fixed
+- **Downloading two sound sets at once.** Both now show their own progress bar. Before, they shared one bar that jumped between them, and starting the same download twice could end in an error message. Thanks to InAnYan.
+- **No more Windows wording on Mac and Linux.** The Library's folder menu, the tooltip on the library path and the Playback Editor's show-in-folder button no longer mention Windows Explorer. Thanks to InAnYan.
+- **Step Through lights the whole chord.** With *Reflect on keyboard* on, notes of a chord that started a moment after the first one could stay dark on the keyboard while you stepped, even though you heard them.
+- **Saving an imported song as MIDI works in a new library folder.** Opening a MusicXML, Guitar Pro or Capella file and choosing *Save as MID* could fail if the library had no *Orfeo* folder yet, and the song then didn't open. The folder is now created first. Thanks to Pat Ng.
+- **Hand colours on the keyboard follow the switch straight away.** Turning *Hand Assignment* on or off during playback changed the piano roll at once, but the keyboard kept its old colours until the next pause. New notes now take the current colours in every sound engine; a key already held keeps its colour until it's released.
+- **The Chord and Scales Explorers stay where you put them.** Switching between *Common*, *Power* and *Extended* moved the window up and down. The top edge now stays put and the window grows downward, moving up only if it would otherwise leave the screen. Both Explorers also remember where you dragged them, after closing Orfeo too.
+- **Native sound, very rarely wrong at start-up.** When two Native sounds started at exactly the same moment — say, an export beginning just as the Native engine started — one of them could play with a slightly wrong sound until restarted. They now start one after the other.
+- **Delay check:** long values no longer run over their labels, and a Bluetooth MIDI keyboard that sends unusable timing no longer shows delays of several seconds — its notes are left out of the figure, with a note saying how many. Thanks to raiseCatError.
+- *Ctrl+Shift+I* (or *F12*) opens the developer tools in the installed app again, for bug reports. It only worked in development builds.
+- **Exported files always stay in the Exports folder.** A song whose name carried a folder path, or characters Windows doesn't allow in a file name, could fail to save with an error you couldn't read. A name Windows keeps for itself — *CON*, *PRN*, *NUL*, *COM1*… — made a file that couldn't be opened. An export name is now always one plain file name inside the *Exports* folder, and a reserved name gets an underscore in front of it. Thanks to Uli König.
+- **An export that can't finish says so.** A long Studio export plays the song in sections, one per processor core. When a section failed, the export quietly started over in one slower pass; the bar now says *Exporting (single pass)*. And an export that produced nothing at all used to end as if you had pressed *Cancel* — now you get a message. Thanks to Uli König.
+- **A stuck or abandoned Native export no longer blocks Play.** An export whose sound engine stopped answering, or whose window was closed mid-way, could leave Space doing nothing until Orfeo was restarted. An export that makes no progress for 90 seconds is now reported as failed, and closing the window stops it. Thanks to Uli König.
+
+### Changed
+- **Native now sounds like Studio.** Native was quieter and duller than Studio, with a smaller room around the sound. It now has the same brightness, the same hall and the same stereo chorus, at the same loudness, so switching between the two no longer changes the mix. Audio files exported with Native sound the same way.
+- **A nearly silent export is refused instead of made loud.** Exports are still levelled so they never clip, but never raised by more than +20 dB. A song that is practically silent (master volume almost down, parts muted) now gets a clear message instead of a file full of hiss at full level. Thanks to Uli König.
+- **Transposed notes that fall off the end of the note range** do in the file exactly what the chosen sound does while playing: *Studio* leaves them out, *Native* moves them to the nearest end. Before, an export always moved them. Thanks to Uli König.
+
 ## [1.6] — 31. 10. 2026 — Export to audio, skip empty bars, your own hand colours
 
 **In short**

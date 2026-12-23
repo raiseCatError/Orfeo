@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useMemo, useRef, type CSSProperties } from 'react'
+import { useLayoutEffect, useState, useEffect, useCallback, useMemo, useRef, type CSSProperties } from 'react'
 import { createPortal } from 'react-dom'
 import { Search, Hand, RotateCcw, Square, ArrowUpRight, ChevronLeft, ChevronRight, ToggleLeft, ToggleRight } from 'lucide-react'
 import Fuse from 'fuse.js'
@@ -10,20 +10,24 @@ import type { NoteNaming } from '../types'
 import { useFocusTrap } from '../hooks/useFocusTrap'
 import SpeedControl from './SpeedControl'
 import OrfeoMark from './OrfeoMark'
+import { DragGrip } from './DragGrip'
 import Tooltip from './Tooltip'
 import { getPianoRollCenterX, getKeyboardHeaderTop } from '../utils/modalAnchors'
-import { useAnchorBottomOnResize } from '../hooks/useAnchorBottomOnResize'
+import { useKeepBottomOnScreen } from '../hooks/useKeepBottomOnScreen'
 import { useClampPositionOnZoom } from '../hooks/useClampPositionOnZoom'
+import { useExplorerScale, ExplorerResizeCorner } from '../hooks/useExplorerScale'
 import { modalCloseButtonStyle, modalCloseButtonHoverColor, modalCloseButtonIdleColor } from '../utils/modalCloseButtonStyle'
-import { buildChordMidi, formatChordSuffix, formatInversionDisplay, ordinalSuffix } from '../utils/chordDetection'
+import { buildChordMidi, formatChordSuffix, formatInversionDisplay, ordinalSuffix, localizeChord } from '../utils/chordDetection'
+import { usePlayedNotes } from '../hooks/usePlayedNotes'
 import {
   nextVoicing, intervalsToSemis, rootPositionFrom,
   PROGRESSION_VOICINGS, PROGRESSION_VOICING_LABEL, PROGRESSION_VOICING_HINT,
 } from '../utils/voiceLeading'
 import {
-  EXPLORER_RANGE, explorerLowRoot, SPEED_MS, VOICING_ICON, ALL_PROGRESSIONS,
+  EXPLORER_RANGE, explorerLowRoot, SPEED_MS, VOICING_ICON, ALL_PROGRESSIONS, progressionLabel, rotationLabel,
   resolveProgressionStep, nextInversionSet, prevInversionSet, ringChord, strikeStep, inversionOf,
   explorerKeyColors, captureStruckShape, restoreStruckShape, EXPLORER_SWITCH_STYLE, type ProgSpeed, type StruckShape,
+  explorerPosInWindow, playedLabel,
 } from '../utils/explorerShared'
 import ChevronPlayIcon from './ChevronPlayIcon'
 import ExplorerOctaveControl from './ExplorerOctaveControl'
@@ -41,15 +45,15 @@ const ROOT_MIDIS = [60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71]
 // ── Genre voicing descriptions — shared by the Style dropdown's trigger
 // tooltip and its two-column list (name left / description right). ─────────
 const GENRE_DESCRIPTIONS: Record<Genre, string> = {
-  classic:   'Plain diatonic triads',
-  coltrane:  'Adds 9ths and 13ths for sophisticated jazz harmony',
-  cinematic: 'Open, clean voicings — add9 and suspended chords',
-  roadhouse: 'Dominant 7ths on the I and IV chords — classic blues sound',
+  classic:   t`Plain diatonic triads`,
+  coltrane:  t`Adds 9ths and 13ths for sophisticated jazz harmony`,
+  cinematic: t`Open, clean voicings — add9 and suspended chords`,
+  roadhouse: t`Dominant 7ths on the I and IV chords — classic blues sound`,
   gospel:    t`Church harmony — 6/9 and maj9 chords, minor 9ths and 11ths, a 13th on V`,
   ipanema:   t`Smooth 9ths and 11ths, and a tritone substitution on V (D♭7♯11 for G7) — bossa nova character`,
-  carnival:  'Bright, festive 7th chords — samba character',
+  carnival:  t`Bright, festive 7th chords — samba character`,
   flamenco:  t`Phrygian fire — a 7♭9 on V and open maj7♯11 chords, flamenco guitar colours`,
-  velvet:    'Deep 11ths and 13ths, mellow and laid-back — neo-soul character',
+  velvet:    t`Deep 11ths and 13ths, mellow and laid-back — neo-soul character`,
 }
 
 // ── Easter egg — the "Rite of Spring" chord (Stravinsky, 1913): an E♭7
@@ -108,17 +112,27 @@ export default function ChordExplorer() {
   const [inverted, setInverted] = useState(false)
   const lowRootRef = useRef(explorerLowRoot(explorerOctave))
   lowRootRef.current = explorerLowRoot(explorerOctave)
-  // ── Window drag position — bottom edge on the keyboard header, horizontally
-  // centered on the piano roll; recomputed each time the modal opens, but not
-  // while it's open (side-panel toggles don't move it). ─────────────────────
+  // ── Window position — where you last dragged it, else bottom edge on the
+  // keyboard header, horizontally centered on the piano roll. Read each time
+  // the modal opens, not while it's open (side-panel toggles don't move it);
+  // content changing size only moves the bottom edge. ───────────────────────
   const [pos, setPos] = useState(() => ({
     x: Math.round(getPianoRollCenterX() - MODAL_WIDTH / 2),
     y: Math.round(getKeyboardHeaderTop() - MODAL_HEIGHT) - 78,
   }))
   const panelRef = useRef<HTMLDivElement>(null)
-  useAnchorBottomOnResize(panelRef, setPos, chordExplorerOpen && !chordExplorerMinimized, 44)
+  useKeepBottomOnScreen(panelRef, setPos, chordExplorerOpen && !chordExplorerMinimized, 44)
   useFocusTrap(panelRef, chordExplorerOpen && !chordExplorerMinimized)
   useClampPositionOnZoom(pos, setPos, panelRef)
+  // ── Size: shrinks (to 85 % at most) to clear the chord display; the corner
+  // sets it by hand (hooks/useExplorerScale.tsx, shared with the Scales Explorer)
+  const size = useExplorerScale('chord', panelRef, chordExplorerOpen && !chordExplorerMinimized, 44)
+  const needsFitRef = useRef(false)
+  useLayoutEffect(() => {
+    if (!needsFitRef.current || !chordExplorerOpen || !panelRef.current) return
+    needsFitRef.current = false
+    size.fit()
+  })
   const [selectedRoot, setSelectedRoot] = useState(0)
   const [tier, setTier] = useState<'common' | 'extended' | 'power'>('common')
   const [selectedPowerRoot, setSelectedPowerRoot] = useState<number | null>(null)
@@ -195,8 +209,8 @@ export default function ChordExplorer() {
   // Reset transient state on open; no keyboard size change (61 is for ScaleExplorer only).
   useEffect(() => {
     if (chordExplorerOpen) {
-      // ── Recompute anchor position every time the modal opens ────────────
-      setPos({
+      const kept = useStore.getState().explorerPositions.chord
+      setPos(kept ? explorerPosInWindow(kept, MODAL_WIDTH, MODAL_HEIGHT, 44) : {
         x: Math.round(getPianoRollCenterX() - MODAL_WIDTH / 2),
         y: Math.round(getKeyboardHeaderTop() - MODAL_HEIGHT) - 78,
       })
@@ -210,6 +224,7 @@ export default function ChordExplorer() {
       setDropdownRect(null)
       setSelectedPowerRoot(null)
       setRiteOpen(false)
+      needsFitRef.current = true
     } else {
       stopProgression()
     }
@@ -484,6 +499,59 @@ export default function ChordExplorer() {
     ringChord(midiNotes)
   }, [stopProgression, lightKeys, rootLabels, chordNamingStyle])
 
+  // ── A chord in its own voicing — from the paused playhead or your keyboard:
+  // its root and tile selected, the keys lit as voiced (folded into the
+  // Explorer keyboard's range), the name shown. Silent: the caller decides
+  // whether it rings. A chord with no tile still gets its name. ─────────────
+  const showVoiced = useCallback((rootPc: number, intervals: string[], voicing: number[], invCount: number, rawName?: string) => {
+    stopProgression()
+    setSelectedRoot(rootPc)
+    setSelectedPowerRoot(null)
+    const intervalsMatch = (c: ChordInfo) => c.intervals.length === intervals.length && c.intervals.every((iv, i) => iv === intervals[i])
+    const match = ALL_CHORDS.find(intervalsMatch) ?? FULL_CHORD_TYPES.find(intervalsMatch)
+    if (match) {
+      // the tile must be on screen: its tier, and any filter or search that would
+      // hide it is lifted (a filter that already shows it stays as it is)
+      setTier(COMMON_CHORDS.some(c => c.key === match.key) ? 'common' : 'extended')
+      const n = match.intervals.length
+      setNoteFilter(f => (f === 'any' || (f === '6+' ? n >= 6 : Number(f) === n) ? f : 'any'))
+      const tile = buildChordMidi(rootPc, match.intervals, 61)
+      const oneHand = tile.length > 0 && Math.max(...tile) - Math.min(...tile) <= 12 && tile.length <= 5
+      setHandFilter(h => (h === 'all' || (h === 'one') === oneHand ? h : 'all'))
+      setSearchOpen(false); setSearch('')
+    }
+    setSelectedKey(match?.key ?? null)
+    const { min, max } = EXPLORER_RANGE
+    const fold = (m: number) => { while (m < min) m += 12; while (m > max) m -= 12; return m }
+    const voiced = Array.from(new Set(voicing.map(fold))).sort((a, b) => a - b)
+    lightKeys(voiced, rootPc)
+    const rootLbl = rootLabels.find(r => r.pitchClass === rootPc)?.label ?? ''
+    const name = match
+      ? `${rootLbl}${formatChordSuffix(match.suffix, chordNamingStyle)}`
+      : (rawName ? localizeChord(rawName, displayNaming, accidentals, chordNamingStyle) ?? rawName : rootLbl)
+    setExplorerChordDisplay({ name, invCount, noteCount: new Set(voiced.map(m => m % 12)).size })
+    return voiced
+  }, [stopProgression, lightKeys, rootLabels, chordNamingStyle, displayNaming, accidentals, setExplorerChordDisplay])
+
+  // ── Your keyboard: hold a chord and the Explorer names and selects it, in
+  // the voicing you played, without sounding it again (shared rule with the
+  // Scales Explorer, utils/explorerShared.ts). Not while a progression plays. ──
+  const played = usePlayedNotes(chordExplorerOpen && !chordExplorerMinimized && !progPlaying)
+  useEffect(() => {
+    if (!played) return
+    if (played.chord) {
+      showVoiced(played.chord.rootPitchClass, played.chord.intervals, played.notes, played.invCount, played.chord.rawRootName)
+      return
+    }
+    // notes that make no chord: no tile, the keys lit, and their names shown instead
+    stopProgression()
+    setSelectedKey(null); setSelectedPowerRoot(null)
+    const { min, max } = EXPLORER_RANGE
+    const fold = (m: number) => { while (m < min) m += 12; while (m > max) m -= 12; return m }
+    lightKeys(Array.from(new Set(played.notes.map(fold))).sort((a, b) => a - b), null)
+    setExplorerChordDisplay({ name: playedLabel(played, noteNaming, accidentals, chordNamingStyle).notes, invCount: 0, noteCount: played.pcs.length })
+  }, [played]) // eslint-disable-line react-hooks/exhaustive-deps
+
   // ── Consume a "open pre-seeded with this chord" signal from the playback
   // chord-display context menu (Keyboard.tsx) — matched by interval-array
   // equality against our own catalog rather than a key string, since the
@@ -513,23 +581,11 @@ export default function ChordExplorer() {
     // canonical root-position octave-4 rebuild — octave-folded into the
     // Explorer keyboard's 61-key range so every note stays visible. ─────────
     if (seed.voicing && seed.voicing.length >= 2) {
-      stopProgression()
-      const { min, max } = EXPLORER_RANGE
-      const fold = (m: number) => { while (m < min) m += 12; while (m > max) m -= 12; return m }
-      const voiced = Array.from(new Set(seed.voicing.map(fold))).sort((a, b) => a - b)
-      setSelectedKey(match.key)
-      lightKeys(voiced, seed.rootPitchClass)
-      const rootLbl = rootLabels.find(r => r.pitchClass === seed.rootPitchClass)?.label ?? ''
-      setExplorerChordDisplay({
-        name: `${rootLbl}${formatChordSuffix(match.suffix, chordNamingStyle)}`,
-        invCount: seed.inversionCount ?? 0,
-        noteCount: new Set(voiced.map(m => m % 12)).size,
-      })
-      ringChord(voiced)
+      ringChord(showVoiced(seed.rootPitchClass, seed.intervals, seed.voicing, seed.inversionCount ?? 0))
     } else {
       playChordAt(match.key, seed.rootPitchClass)
     }
-  }, [chordExplorerOpen, playChordAt, stopProgression, rootLabels, chordNamingStyle, lightKeys, setExplorerChordDisplay])
+  }, [chordExplorerOpen, playChordAt, showVoiced])
 
   // ── Play a power chord (root + P5) for the given pitch class ─────────────
   const playPowerChord = useCallback((pitchClass: number) => {
@@ -608,12 +664,16 @@ export default function ChordExplorer() {
     setProgDropdownOpen(false)
     setDropdownRect(null)
     const sx = e.clientX, sy = e.clientY, spx = pos.x, spy = pos.y
-    const onMove = (ev: MouseEvent) =>
+    let moved: { x: number; y: number } | null = null
+    const onMove = (ev: MouseEvent) => {
       // 44, not 0 — keeps the top edge clear of the 40px titleBarOverlay
       // (electron/main.ts) where Windows draws its own window controls on
       // top of everything in the DOM.
-      setPos({ x: Math.max(0, spx + ev.clientX - sx), y: Math.max(44, spy + ev.clientY - sy) })
+      moved = { x: Math.max(0, spx + ev.clientX - sx), y: Math.max(44, spy + ev.clientY - sy) }
+      setPos(moved)
+    }
     const onUp = () => {
+      if (moved) useStore.getState().setExplorerPosition('chord', moved)
       window.removeEventListener('mousemove', onMove)
       window.removeEventListener('mouseup', onUp)
     }
@@ -651,17 +711,23 @@ export default function ChordExplorer() {
   const activeProg = selectedProg !== null ? ALL_PROGRESSIONS[selectedProg] : null
 
   return (
-    <div ref={panelRef} role="dialog" aria-modal="true" aria-label="Chords Explorer" className="orfeo-modal-glow app-no-drag" style={{
+    // The outer box is placed on screen; the inner one is drawn at the
+    // designed size and zoomed down as one piece (85–100 %), the corner on top.
+    <div ref={panelRef} role="dialog" aria-modal="true" aria-label={t`Chords Explorer`} className="app-no-drag" style={{
       position: 'fixed',
       left: pos.x,
       top: pos.y,
+      zIndex: 401,
+      display: chordExplorerMinimized ? 'none' : 'block',
+    }}>
+    <div className="orfeo-modal-glow" style={{
+      zoom: size.scale,
       width: MODAL_WIDTH,
-      maxHeight: '65vh',
+      maxHeight: size.maxHeight(0.65),
       background: 'var(--bg-modal)',
       border: '1px solid var(--state-hover-bg)',
       borderRadius: 10,
-      zIndex: 401,
-      display: chordExplorerMinimized ? 'none' : 'flex', flexDirection: 'column',
+      display: 'flex', flexDirection: 'column',
       overflow: 'hidden',
       '--_modal-shadow': 'var(--elevation-modal)',
     } as CSSProperties}>
@@ -680,6 +746,7 @@ export default function ChordExplorer() {
         }}
       >
         <div style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
+          <DragGrip />
           {/* Easter egg — the logo is a hidden link to the Rite of Spring chord.
               Out of the Tab order: the focus trap would otherwise land on it
               when the window opens (outline + Space/Enter opening the card). */}
@@ -693,7 +760,7 @@ export default function ChordExplorer() {
             ><OrfeoMark height={22} /></button>
           </Tooltip>
           <span style={{ fontFamily: 'var(--font-ui)', fontSize: 14, fontWeight: 700, color: 'var(--text-amber)', letterSpacing: '0.14em', textTransform: 'uppercase' }}>
-            Chords Explorer
+            {t`Chords Explorer`}
           </span>
         </div>
         <div
@@ -706,11 +773,11 @@ export default function ChordExplorer() {
               {(['name', 'notes', 'both'] as const).map(scope => (
                 <Tooltip
                   key={scope}
-                  title={scope === 'name' ? 'Search by name' : scope === 'notes' ? 'Search by notes' : 'Search both'}
+                  title={scope === 'name' ? t`Search by name` : scope === 'notes' ? t`Search by notes` : t`Search both`}
                   description={
-                    scope === 'name'  ? 'Matches chord names and types, like m7, maj7, dim…' :
-                    scope === 'notes' ? 'Matches note names in the chord for the selected root' :
-                    'Matches chord names and note names together'
+                    scope === 'name'  ? t`Matches chord names and types, like m7, maj7, dim…` :
+                    scope === 'notes' ? t`Matches note names in the chord for the selected root` :
+                    t`Matches chord names and note names together`
                   }
                 >
                 <button
@@ -726,7 +793,7 @@ export default function ChordExplorer() {
                   onMouseEnter={e => { if (searchScope !== scope) e.currentTarget.style.color = 'var(--text-muted)' }}
                   onMouseLeave={e => { if (searchScope !== scope) e.currentTarget.style.color = 'var(--text-inactive)' }}
                 >
-                  {scope === 'name' ? 'Name' : scope === 'notes' ? 'Notes' : 'Both'}
+                  {scope === 'name' ? t`Name` : scope === 'notes' ? t`Notes` : t`Both`}
                 </button>
                 </Tooltip>
               ))}
@@ -739,7 +806,7 @@ export default function ChordExplorer() {
               type="text"
               value={search}
               onChange={e => setSearch(e.target.value)}
-              placeholder="Search …"
+              placeholder={t`Search …`}
               style={{
                 height: 22, width: 120,
                 background: 'var(--bg-tile)',
@@ -753,8 +820,8 @@ export default function ChordExplorer() {
             />
           )}
           <Tooltip
-            title={isPowerMode ? 'Search unavailable' : searchOpen ? 'Close search' : 'Find a chord'}
-            description={isPowerMode ? 'Switch out of Power mode to search chords' : searchOpen ? 'Hides the chord search bar' : 'Search by chord name or by the notes it contains'}
+            title={isPowerMode ? t`Search unavailable` : searchOpen ? t`Close search` : t`Find a chord`}
+            description={isPowerMode ? t`Switch out of Power mode to search chords` : searchOpen ? t`Hides the chord search bar` : t`Search by chord name or by the notes it contains`}
           >
           <button
             onClick={isPowerMode ? undefined : toggleSearch}
@@ -776,7 +843,7 @@ export default function ChordExplorer() {
 
       {/* ── Root row — label left, 12 pitch-class buttons right ─────────────── */}
       <div style={{ ...ROW, minHeight: 'var(--row-height)' }}>
-        <span style={ROW_LABEL}>Root</span>
+        <span style={ROW_LABEL}>{t`Root`}</span>
         <div style={{ display: 'flex', gap: 'var(--space-1)' }}>
           {rootLabels.map(({ pitchClass, label }) => {
             const isSel = selectedRoot === pitchClass
@@ -805,22 +872,22 @@ export default function ChordExplorer() {
 
       {/* ── Filter row — label left, tier / hand / notes controls right ──────── */}
       <div style={{ ...ROW, minHeight: 'var(--row-height)' }}>
-        <span style={ROW_LABEL}>Filter</span>
+        <span style={ROW_LABEL}>{t`Filter`}</span>
         <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--space-2)' }}>
           {/* Tier */}
           <div style={{ display: 'flex', background: 'var(--bg-tile)', borderRadius: 'var(--radius-md)', padding: 2, gap: 1 }}>
-            {(['common', 'power', 'extended'] as const).map(t => (
+            {(['common', 'power', 'extended'] as const).map(level => (
               <Tooltip
-                key={t}
-                title={t === 'common' ? 'Common' : t === 'power' ? 'Power' : 'Extended'}
+                key={level}
+                title={level === 'common' ? t`Common` : level === 'power' ? t`Power` : t`Extended`}
                 description={
-                  t === 'common'   ? 'Triads, sevenths, everyday voicings' :
-                  t === 'power'    ? 'Root + fifth, one per pitch class' :
-                                     '9ths, 11ths, 13ths, altered tensions'
+                  level === 'common'   ? t`Triads, sevenths, everyday voicings` :
+                  level === 'power'    ? t`Root + fifth, one per pitch class` :
+                                     t`9ths, 11ths, 13ths, altered tensions`
                 }
               >
-              <button onClick={() => setTier(t)} style={btnBase(tier === t)}>
-                {t === 'common' ? 'Common' : t === 'power' ? 'Power' : 'Extended'}
+              <button onClick={() => setTier(level)} style={btnBase(tier === level)}>
+                {level === 'common' ? t`Common` : level === 'power' ? t`Power` : t`Extended`}
               </button>
               </Tooltip>
             ))}
@@ -830,17 +897,17 @@ export default function ChordExplorer() {
 
           {/* Hand */}
           <div style={{ display: 'flex', alignItems: 'center', gap: 4, opacity: isPowerMode ? 0.35 : 1, pointerEvents: isPowerMode ? 'none' : 'auto', transition: 'opacity 0.15s' }}>
-            <span style={{ fontSize: 11, color: 'var(--text-muted)', fontFamily: 'var(--font-ui)', textTransform: 'uppercase', letterSpacing: '0.08em' }}>Hand</span>
+            <span style={{ fontSize: 11, color: 'var(--text-muted)', fontFamily: 'var(--font-ui)', textTransform: 'uppercase', letterSpacing: '0.08em' }}>{t`Hand`}</span>
             <div style={{ display: 'flex', background: 'var(--bg-tile)', borderRadius: 4, padding: 2, gap: 1 }}>
-              <Tooltip title="All" description="Chords playable with either hand">
-                <button onClick={() => setHandFilter('all')} style={btnBase(handFilter === 'all')}>All</button>
+              <Tooltip title={t`All`} description={t`Chords playable with either hand`}>
+                <button onClick={() => setHandFilter('all')} style={btnBase(handFilter === 'all')}>{t`All`}</button>
               </Tooltip>
-              <Tooltip title="One hand" description="Chords playable with a single hand">
+              <Tooltip title={t`One hand`} description={t`Chords playable with a single hand`}>
                 <button onClick={() => setHandFilter('one')} style={btnBase(handFilter === 'one')}>
                   <span style={{ display: 'inline-flex', transform: 'rotate(-20deg)' }}><Hand size={12} /></span>
                 </button>
               </Tooltip>
-              <Tooltip title="Two hands" description="Chords that need both hands">
+              <Tooltip title={t`Two hands`} description={t`Chords that need both hands`}>
                 <button onClick={() => setHandFilter('two')} style={btnBase(handFilter === 'two')}>
                   <span style={{ display: 'inline-flex', transform: 'rotate(20deg)' }}><Hand size={12} /></span>
                   <span style={{ display: 'inline-flex', transform: 'scaleX(-1) rotate(20deg)' }}><Hand size={12} /></span>
@@ -853,15 +920,15 @@ export default function ChordExplorer() {
 
           {/* Notes */}
           <div style={{ display: 'flex', alignItems: 'center', gap: 4, opacity: isPowerMode ? 0.35 : 1, pointerEvents: isPowerMode ? 'none' : 'auto', transition: 'opacity 0.15s' }}>
-            <span style={{ fontSize: 11, color: 'var(--text-muted)', fontFamily: 'var(--font-ui)', textTransform: 'uppercase', letterSpacing: '0.08em' }}>Notes</span>
+            <span style={{ fontSize: 11, color: 'var(--text-muted)', fontFamily: 'var(--font-ui)', textTransform: 'uppercase', letterSpacing: '0.08em' }}>{t`Notes`}</span>
             <div style={{ display: 'flex', background: 'var(--bg-tile)', borderRadius: 4, padding: 2, gap: 1 }}>
               {(['any', '3', '4', '5', '6+'] as const).map(n => (
                 <Tooltip
                   key={n}
                   oneLine
-                  title={n === 'any' ? 'Chords regardless of note count' : n === '6+' ? 'Chords with 6 or more notes' : `Chords with exactly ${n} notes`}
+                  title={n === 'any' ? t`Chords regardless of note count` : n === '6+' ? t`Chords with 6 or more notes` : t`Chords with this many notes: ${n}`}
                 >
-                  <button onClick={() => setNoteFilter(n)} style={{ ...btnBase(noteFilter === n), minWidth: 22 }}>{n}</button>
+                  <button onClick={() => setNoteFilter(n)} style={{ ...btnBase(noteFilter === n), minWidth: 22 }}>{n === 'any' ? t`any` : n}</button>
                 </Tooltip>
               ))}
             </div>
@@ -879,7 +946,7 @@ export default function ChordExplorer() {
           {/* Left group: PROGRESSIONS dropdown | STYLE dropdown | INVERSIONS —
               all in sequence, separated by thin dividers. ────────────────── */}
           <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-            <span style={ROW_LABEL}>Progressions</span>
+            <span style={ROW_LABEL}>{t`Progressions`}</span>
             {/* Dropdown trigger */}
             <button
               ref={progTriggerRef}
@@ -895,10 +962,10 @@ export default function ChordExplorer() {
               onMouseEnter={e => e.currentTarget.style.color = 'var(--text-amber)'}
               onMouseLeave={e => { e.currentTarget.style.color = activeProg ? 'var(--text-amber)' : 'var(--text-muted)' }}
             >
-              {activeProg ? activeProg.name : 'Select'} ▾
+              {activeProg ? progressionLabel(activeProg) : t`Select`} ▾
             </button>
             {activeProg && (
-              <Tooltip title="Clear progression" description="Stops playback and clears the selected progression">
+              <Tooltip title={t`Clear progression`} description={t`Stops playback and clears the selected progression`}>
               <button
                 onClick={() => { stopProgression(); setSelectedProg(null) }}
                 style={{ background: 'none', border: 'none', cursor: 'pointer', color: 'var(--text-inactive)', fontSize: 14, lineHeight: 1, padding: '0 2px', fontFamily: 'var(--font-ui)' }}
@@ -908,7 +975,7 @@ export default function ChordExplorer() {
               </Tooltip>
             )}
             <span style={{ width: 1, height: 14, background: 'var(--state-hover-bg)', margin: '0 16px' }} />
-            <span style={ROW_LABEL}>Style</span>
+            <span style={ROW_LABEL}>{t`Style`}</span>
             <Tooltip oneLine title={GENRE_DESCRIPTIONS[progGenre]}>
             <button
               ref={styleTriggerRef}
@@ -926,7 +993,7 @@ export default function ChordExplorer() {
             </button>
             </Tooltip>
             <span style={{ width: 1, height: 14, background: 'var(--state-hover-bg)', margin: '0 16px' }} />
-            <span style={ROW_LABEL}>Voicing</span>
+            <span style={ROW_LABEL}>{t`Voicing`}</span>
             {PROGRESSION_VOICINGS.map(v => {
               const Icon = VOICING_ICON[v]
               const active = progressionVoicing === v
@@ -965,7 +1032,7 @@ export default function ChordExplorer() {
                   }}
                 >
                   {progPlaying ? <Square size={12} /> : <ChevronPlayIcon size={12} />}
-                  {progPlaying ? 'STOP' : 'PLAY'}
+                  {progPlaying ? t`STOP` : t`PLAY`}
                 </button>
               )
               // ── Only shown once a pattern's picked — space stays reserved so
@@ -1020,7 +1087,7 @@ export default function ChordExplorer() {
               <span style={{ fontFamily: 'var(--font-ui)', fontSize: 11, color: 'var(--text-default)', userSelect: 'none' }}>
                 {nowPlaying.ordinal}
                 <span style={{ fontSize: 8, verticalAlign: 'super' }}>{ordinalSuffix(Number(nowPlaying.ordinal))}</span>
-                {' inv'}
+                {' '}{t`inv`}
               </span>
             )}
           </div>
@@ -1149,7 +1216,7 @@ export default function ChordExplorer() {
                 gridColumn: '1 / -1', textAlign: 'center',
                 color: 'var(--text-muted)', fontSize: 11, fontFamily: 'var(--font-ui)', padding: '20px 0',
               }}>
-                No results
+                {t`No results`}
               </div>
             )}
           </>
@@ -1168,7 +1235,7 @@ export default function ChordExplorer() {
       }}>
         {/* Show as ♭ ♯ */}
         <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-          <span style={FOOTER_LABEL}>Show as</span>
+          <span style={FOOTER_LABEL}>{t`Show as`}</span>
           {(['flat', 'sharp'] as const).map(a => (
             <button key={a} onClick={() => setAccidentals(a)} style={{
               background: 'none', border: 'none', padding: '0 4px',
@@ -1189,7 +1256,7 @@ export default function ChordExplorer() {
           display: 'flex', alignItems: 'center', gap: 6,
           opacity: isPowerMode ? 0.35 : 1, pointerEvents: isPowerMode ? 'none' : 'auto', transition: 'opacity 0.15s',
         }}>
-          <Tooltip oneLine title="Previous inversion">
+          <Tooltip oneLine title={t`Previous inversion`}>
           <button
             onMouseDown={() => handleInversion('prev')}
             disabled={!selectedKey}
@@ -1199,7 +1266,7 @@ export default function ChordExplorer() {
           ><ChevronPlayIcon size={14} mirrored /></button>
           </Tooltip>
           <span style={FOOTER_LABEL}>{t`Inversion`}</span>
-          <Tooltip oneLine title="Next inversion">
+          <Tooltip oneLine title={t`Next inversion`}>
           <button
             onMouseDown={() => handleInversion('next')}
             disabled={!selectedKey}
@@ -1220,12 +1287,12 @@ export default function ChordExplorer() {
         </div>
 
         {/* Accent Root (same setting as the Scales Explorer's) */}
-        <Tooltip title="Accent Root Note" description="Highlights the chord's true root pitch class in pink, in any octave, instead of blending it.">
+        <Tooltip title={t`Accent Root Note`} description={t`Highlights the chord's true root pitch class in pink, in any octave, instead of blending it.`}>
           <button
             onClick={() => setColorRootNoteEnabled(!colorRootNoteEnabled)}
             style={{ display: 'flex', alignItems: 'center', gap: 6, background: 'none', border: 'none', cursor: 'pointer', padding: 0, flexShrink: 0 }}
           >
-            <span style={{ ...FOOTER_LABEL, whiteSpace: 'nowrap' }}>Accent Root</span>
+            <span style={{ ...FOOTER_LABEL, whiteSpace: 'nowrap' }}>{t`Accent Root`}</span>
             <span style={{ display: 'flex', color: colorRootNoteEnabled ? 'var(--text-amber)' : 'var(--text-inactive)' }}>
               {colorRootNoteEnabled ? <ToggleRight size={16} strokeWidth={1.5} /> : <ToggleLeft size={16} strokeWidth={1.5} />}
             </span>
@@ -1248,13 +1315,13 @@ export default function ChordExplorer() {
           >{t`Clear`}<RotateCcw size={12} /></button>
         </Tooltip>
 
-        <Tooltip oneLine title="Switch to Scales Explorer">
+        <Tooltip oneLine title={t`Switch to Scales Explorer`}>
         <button
           onClick={() => { setChordExplorerOpen(false); setScaleExplorerOpen(true) }}
           style={EXPLORER_SWITCH_STYLE}
           onMouseEnter={e => { e.currentTarget.style.color = 'var(--text-amber)' }}
           onMouseLeave={e => { e.currentTarget.style.color = 'var(--text-inactive)' }}
-        >Scales Explorer <ArrowUpRight size={11} /></button>
+        >{t`Scales Explorer`} <ArrowUpRight size={11} /></button>
         </Tooltip>
       </div>
 
@@ -1298,7 +1365,7 @@ export default function ChordExplorer() {
       {progDropdownOpen && dropdownRect && createPortal(
         <div
           ref={progDropRef}
-          className="amber-scroll"
+          className="amber-scroll app-no-drag"
           style={{
             position: 'fixed',
             top: dropdownRect.top,
@@ -1317,7 +1384,7 @@ export default function ChordExplorer() {
           {ALL_PROGRESSIONS.map((p, i) => {
             const isRot = !!p.isRotation
             const baseColor = selectedProg === i ? 'var(--text-amber)' : (isRot ? 'var(--text-dim-control)' : 'var(--text-muted)')
-            const rotLabel = isRot ? p.name.replace(p.baseName! + ' ', '') : ''
+            const rotLabel = isRot ? rotationLabel(p) : ''
             return (
               <button
                 key={p.name}
@@ -1336,7 +1403,7 @@ export default function ChordExplorer() {
               >
                 {/* Left column: name — rotations show "↳ (vi start)" short form */}
                 <span style={{ minWidth: 110, flexShrink: 0, whiteSpace: 'nowrap' }}>
-                  {isRot ? `↳ ${rotLabel}` : p.name}
+                  {isRot ? `↳ ${rotLabel}` : progressionLabel(p)}
                 </span>
                 {/* Right column: roman numerals */}
                 <span style={{ fontFamily: 'var(--font-mono)', fontSize: 9, opacity: isRot ? 0.40 : 0.65, whiteSpace: 'nowrap' }}>
@@ -1354,7 +1421,7 @@ export default function ChordExplorer() {
       {styleDropdownOpen && styleDropdownRect && createPortal(
         <div
           ref={styleDropRef}
-          className="amber-scroll"
+          className="amber-scroll app-no-drag"
           style={{
             position: 'fixed',
             top: styleDropdownRect.top,
@@ -1396,6 +1463,8 @@ export default function ChordExplorer() {
         </div>,
         document.body
       )}
+    </div>
+    <ExplorerResizeCorner onMouseDown={size.startResize} onDoubleClick={size.resetScale} />
     </div>
   )
 }

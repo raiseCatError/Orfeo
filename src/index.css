@@ -13,6 +13,22 @@
 @font-face {
   font-family: 'Inter';
   font-style: normal;
+  font-weight: 300;
+  font-display: swap;
+  src: url('./assets/fonts/Inter-Variable-latin.woff2') format('woff2');
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+@font-face {
+  font-family: 'Inter';
+  font-style: normal;
+  font-weight: 300;
+  font-display: swap;
+  src: url('./assets/fonts/Inter-Variable-latin-ext.woff2') format('woff2');
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+@font-face {
+  font-family: 'Inter';
+  font-style: normal;
   font-weight: 400;
   font-display: swap;
   src: url('./assets/fonts/Inter-Variable-latin.woff2') format('woff2');
@@ -114,17 +130,9 @@
   src: url('./assets/fonts/IBMPlexMono-Bold.woff2') format('woff2');
 }
 
-/* ── UI-font candidates (2026-08-15) — swap --font-ui below to try each
-   one, nothing here needs re-fetching. Delete whichever loses once one's
-   picked (its @font-face blocks + its .woff2 files in src/assets/fonts/).
-   IBM Plex Mono above is staying regardless of which UI font wins. ────────
-   Familjen Grotesk — variable font, Google-hosted (fonts.google.com), same
-   one-file-per-script-range structure as Inter above. Currently active
-   (--font-ui below). Familjen's variable axis only covers 400-700 — no
-   300/Light instance available. Mona Sans below does go down to 300 (its
-   .woff2 rendered a real 300 face when tested, no re-fetch needed), but
-   300 read as too thin for Settings descriptions in practice — not worth
-   switching --font-ui over. */
+/* ── Familjen Grotesk: the app's UI font (--font-ui below). Variable font,
+   same one-file-per-script-range structure as Inter above. Its variable axis
+   only covers 400-700, so there is no 300/Light instance. */
 @font-face {
   font-family: 'Familjen Grotesk';
   font-style: normal;
@@ -187,78 +195,6 @@
   font-weight: 700;
   font-display: swap;
   src: url('./assets/fonts/FamiljenGrotesk-Variable-latin-ext.woff2') format('woff2');
-  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0, U+2113, U+2C60-2C7F, U+A720-A7FF;
-}
-
-/* Mona Sans — GitHub's own typeface (github.com/github/mona-sans, OFL-1.1),
-   Google-hosted here for the same reason Familjen Grotesk is: Google Fonts
-   only distributes OFL/Apache/UFL-licensed faces, so this is the identical
-   OFL file, just already sliced into the one-file-per-script-range variable
-   form the rest of this block uses — no static per-weight files needed.
-   Standard width/optical-size instance (font-stretch:100% in Google's own
-   CSS — not the Condensed/Expanded/Display variants also in that repo). */
-@font-face {
-  font-family: 'Mona Sans';
-  font-style: normal;
-  font-weight: 400;
-  font-display: swap;
-  src: url('./assets/fonts/MonaSans-Variable-latin.woff2') format('woff2');
-  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
-}
-@font-face {
-  font-family: 'Mona Sans';
-  font-style: normal;
-  font-weight: 400;
-  font-display: swap;
-  src: url('./assets/fonts/MonaSans-Variable-latin-ext.woff2') format('woff2');
-  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0, U+2113, U+2C60-2C7F, U+A720-A7FF;
-}
-@font-face {
-  font-family: 'Mona Sans';
-  font-style: normal;
-  font-weight: 500;
-  font-display: swap;
-  src: url('./assets/fonts/MonaSans-Variable-latin.woff2') format('woff2');
-  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
-}
-@font-face {
-  font-family: 'Mona Sans';
-  font-style: normal;
-  font-weight: 500;
-  font-display: swap;
-  src: url('./assets/fonts/MonaSans-Variable-latin-ext.woff2') format('woff2');
-  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0, U+2113, U+2C60-2C7F, U+A720-A7FF;
-}
-@font-face {
-  font-family: 'Mona Sans';
-  font-style: normal;
-  font-weight: 600;
-  font-display: swap;
-  src: url('./assets/fonts/MonaSans-Variable-latin.woff2') format('woff2');
-  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
-}
-@font-face {
-  font-family: 'Mona Sans';
-  font-style: normal;
-  font-weight: 600;
-  font-display: swap;
-  src: url('./assets/fonts/MonaSans-Variable-latin-ext.woff2') format('woff2');
-  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0, U+2113, U+2C60-2C7F, U+A720-A7FF;
-}
-@font-face {
-  font-family: 'Mona Sans';
-  font-style: normal;
-  font-weight: 700;
-  font-display: swap;
-  src: url('./assets/fonts/MonaSans-Variable-latin.woff2') format('woff2');
-  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
-}
-@font-face {
-  font-family: 'Mona Sans';
-  font-style: normal;
-  font-weight: 700;
-  font-display: swap;
-  src: url('./assets/fonts/MonaSans-Variable-latin-ext.woff2') format('woff2');
   unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0, U+2113, U+2C60-2C7F, U+A720-A7FF;
 }
 
@@ -292,13 +228,14 @@ button, input, select, textarea {
      these same custom properties at runtime instead of duplicating the
      values as separate JS literals. --font-logo is the ORFEO wordmark's own
      stack (OrfeoLogo.tsx) — deliberately separate so the brand mark can keep
-     its own typographic identity independent of the UI font.
-     --font-ui is mid-trial (2026-08-15): Familjen Grotesk / Mona Sans are
-     both installed (@font-face blocks above) for direct comparison —
-     currently pointed at Familjen Grotesk. Swap the family name here to
-     switch candidates, nothing else needs to change. */
-  --font-ui:   'Familjen Grotesk', sans-serif;
-  --font-mono: 'IBM Plex Mono', monospace;
+     its own typographic identity independent of the UI font. */
+  /* Our fonts have no Chinese: these system fonts fill in, per character */
+  --font-cjk:  'Microsoft YaHei', 'PingFang SC', 'Noto Sans CJK SC', 'Source Han Sans SC';
+  /* Familjen Grotesk has no Cyrillic or Greek: those letters fall back to the system
+     sans (Segoe UI / Helvetica Neue / Cantarell) before the CJK font, so Russian
+     doesn't land in Microsoft YaHei */
+  --font-ui:   'Familjen Grotesk', 'Segoe UI', 'Helvetica Neue', Cantarell, var(--font-cjk), sans-serif;
+  --font-mono: 'IBM Plex Mono', var(--font-cjk), monospace;
   --font-logo: 'Inter', 'Georgia', serif;
 
   /* ── Backgrounds — remapped to new lighter, layered scheme ─────────────── */
@@ -443,6 +380,7 @@ button, input, select, textarea {
 --accent-amber-strong: #e8a02755;  /* ~33% — borders, glows, strong emphasis */
 --accent-amber-medium: #e8a02722;  /* ~13% — selected/active tinted backgrounds */
 --accent-amber-subtle: #e8a02708;  /* ~3%  — very light hover/open-state tints */
+--accent-amber-dim-border: #e8a02738;  /* ~22% — outline of a switched-off Library tag */
 --accent-amber-bold: #e8a02799;    /* ~60% — ScaleExplorer CoF key-signature text + roman-numeral subtext */
 --accent-amber-shadow: #e8a02766;   /* ~40% — Mixer ChannelStrip fader-handle box-shadow tint */
 --accent-amber-tint-bg: #e8a0270f;      /* ~6%  — NoteEditorToolbar close-confirm strip background */
@@ -511,7 +449,7 @@ button, input, select, textarea {
 --text-chord-placeholder: #222235;  /* Keyboard.tsx — empty chord-bar "— — —" placeholder text */
 --key-white-bg: #e8e8e8;            /* Keyboard.tsx — white key default (unlit) fill */
 --key-white-border: #b0b0b0;        /* Keyboard.tsx — white key default (unlit) right border */
---key-label-dim: #888888;           /* Keyboard.tsx — note-name label on an unlit key */
+--key-label-dim: #5f5f5f;           /* Keyboard.tsx — note-name label on an unlit key (was #888: too faint on the white key, 5. 12. review) */
 --key-active-border: rgba(0,0,0,0.12); /* Keyboard.tsx — white key divider border between two lit neighbors */
 --key-black-active-border: rgba(0,0,0,0.18); /* Keyboard.tsx — black key border when lit */
 --key-note-name-color: rgba(255,255,255,0.88); /* Keyboard.tsx — black key note-name label text */
@@ -726,6 +664,13 @@ body {
 /* Electron window drag regions */
 .app-drag-region { -webkit-app-region: drag; }
 .app-no-drag     { -webkit-app-region: no-drag; }
+body[data-header-clicks] .app-drag-region { -webkit-app-region: no-drag; }   /* a list is open: holdWindowDrag, ContextMenu.tsx */
+/* Anything floating can end up over the top bar (a tall window on a short
+   screen, or dragged up). Windows and Linux still treat the top bar beneath
+   as "move the window", even under a popup, so clicks there get swallowed.
+   Every popup, menu and dialog opts out here, so no new one can forget. */
+.orfeo-modal-glow,
+[role="dialog"], [role="menu"], [role="listbox"] { -webkit-app-region: no-drag; }
 
 /* Remove the default mouse-click focus ring, but keep a visible ring for
    keyboard navigation (focus-visible) — amber accent, app-wide. */
@@ -781,3 +726,17 @@ textarea:focus-visible,
 @keyframes orfeo-countin-pop { from { transform: scale(1.25); opacity: 0.2 } to { transform: scale(1); opacity: 0.85 } }
 .orfeo-countin-pop { animation: orfeo-countin-pop 0.15s ease-out }
 @media (prefers-reduced-motion: reduce) { .orfeo-countin-pop { animation: none } }
+/* practice mode: a key the song waits for, slowly coming and going (Keyboard.tsx WaitPulse) */
+@keyframes orfeo-wait-pulse { 0%, 100% { opacity: 0.25 } 50% { opacity: 0.9 } }
+.orfeo-wait-pulse { animation: orfeo-wait-pulse 1.2s ease-in-out infinite }
+@media (prefers-reduced-motion: reduce) { .orfeo-wait-pulse { animation: none; opacity: 0.7 } }
+/* practice mode: HOW IT WENT while there are words not read yet (PracticeTopBar) */
+@keyframes orfeo-soft-pulse { 0%, 100% { opacity: 1 } 50% { opacity: 0.35 } }
+.orfeo-soft-pulse { animation: orfeo-soft-pulse 2.4s ease-in-out infinite }
+@media (prefers-reduced-motion: reduce) { .orfeo-soft-pulse { animation: none } }
+/* the Library's folder box fades in over the piano roll (LibraryFolderBox) */
+@keyframes orfeo-folder-in { from { transform: translateX(-10px); opacity: 0 } to { transform: none; opacity: 1 } }
+@keyframes orfeo-folder-out { from { transform: none; opacity: 1 } to { transform: translateX(-10px); opacity: 0 } }
+.orfeo-folder-in { animation: orfeo-folder-in 0.18s ease-out }
+.orfeo-folder-out { animation: orfeo-folder-out 0.18s ease-in forwards }
+@media (prefers-reduced-motion: reduce) { .orfeo-folder-in, .orfeo-folder-out { animation: none } }

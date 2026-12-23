@@ -1,3 +1,5 @@
+import { useMidiSettings } from '../store/midiSettings'
+import { cleanPortName } from './midiDeviceNames'
 // ── Simulated MIDI keyboards — development builds only ───────────────────────
 // Lets the app be seen and tested exactly as a player with a USB keyboard sees
 // it, without one: plugging/unplugging fires the same connection events, and
@@ -7,14 +9,19 @@
 // plus the simulated ones. Driven from Settings → MIDI Keyboard → Keyboards
 // (dev only) or the console: window.__orfeoSimMidi.
 
-export interface SimModel { key: string; ports: string[]; outPorts: string[]; manufacturer: string }
+// low/high: the lowest and highest key at the keyboard's usual octave (none for a cable)
+export interface SimModel { key: string; ports: string[]; outPorts: string[]; manufacturer: string; low?: number; high?: number }
 
 // Port names as Windows reports them for these real keyboards — including the
 // second "MIDIIN2 (…)" port some have, to exercise the name cleaning
 export const SIM_MODELS: SimModel[] = [
-  { key: 's88', ports: ['KOMPLETE KONTROL S88 MK3 MIDI'], outPorts: ['KOMPLETE KONTROL S88 MK3 MIDI'], manufacturer: 'Native Instruments' },
-  { key: 'mpk', ports: ['MPK mini Plus'], outPorts: ['MPK mini Plus'], manufacturer: 'Microsoft' },
-  { key: 'launchkey', ports: ['Launchkey MK4 37 MIDI', 'MIDIIN2 (Launchkey MK4 37)'], outPorts: ['Launchkey MK4 37 MIDI'], manufacturer: 'Focusrite A.E. Ltd' },
+  { key: 's88', ports: ['KOMPLETE KONTROL S88 MK3 MIDI'], outPorts: ['KOMPLETE KONTROL S88 MK3 MIDI'], manufacturer: 'Native Instruments', low: 21, high: 108 },
+  { key: 'mpk', ports: ['MPK mini Plus'], outPorts: ['MPK mini Plus'], manufacturer: 'Microsoft', low: 48, high: 84 },
+  { key: 'launchkey', ports: ['Launchkey MK4 37 MIDI', 'MIDIIN2 (Launchkey MK4 37)'], outPorts: ['Launchkey MK4 37 MIDI'], manufacturer: 'Focusrite A.E. Ltd', low: 48, high: 84 },
+  // Lighted keys, driven by its open LED protocol (Settings › MIDI Keyboard › Key lights)
+  { key: 'partykeys', ports: ['PartyKeys 36'], outPorts: ['PartyKeys 36'], manufacturer: 'PartyKeys', low: 48, high: 83 },
+  // A virtual cable (no keys): listed in dev mode only, never taken as the keyboard in use
+  { key: 'loopmidi', ports: ['loopMIDI Port'], outPorts: ['loopMIDI Port'], manufacturer: 'Tobias Erichsen' },
 ]
 
 type PortState = 'connected' | 'disconnected'
@@ -101,6 +108,8 @@ export const sim = {
   send(key: string, bytes: number[], port = 0) { _inputs.get(`sim-${key}-in-${port}`)?.deliver(bytes) },
   noteOn(key: string, note: number, vel = 90) { sim.send(key, [0x90, note, vel]) },
   noteOff(key: string, note: number) { sim.send(key, [0x80, note, 0]) },
+  // One key pressed and let go, as a finger would
+  tap(key: string, note: number, vel = 90) { sim.noteOn(key, note, vel); setTimeout(() => sim.noteOff(key, note), 250) },
   // Notes held for `ms`, all struck together
   chord(key: string, notes: number[], vel = 90, ms = 900) {
     notes.forEach(n => sim.noteOn(key, n, vel))
@@ -154,6 +163,48 @@ if (typeof window !== 'undefined') {
   })
 }
 
+// ── Plugged in when Orfeo starts (dev mode): one pretend keyboard, already
+// measured, so testing needs no clicks. npm run dev: the S88 unless you chose
+// otherwise; a test build: only once chosen. Settings › Dev Tools ›
+// Simulated keyboards. Remembered on this computer, never in the settings file.
+const AUTO_PLUG_KEY = 'orfeo-dev-autoplug'
+export function autoPlugModel(): string | null {
+  let v: string | null = null
+  try { v = localStorage.getItem(AUTO_PLUG_KEY) } catch {}
+  if (v === 'off') return null
+  if (v && SIM_MODELS.some(m => m.key === v)) return v
+  return import.meta.env.DEV ? 's88' : null
+}
+export function setAutoPlugModel(key: string | null): void {
+  try { localStorage.setItem(AUTO_PLUG_KEY, key ?? 'off') } catch {}
+}
+let _autoPlugged = false
+function autoPlug() {
+  const key = autoPlugModel()
+  if (_autoPlugged || !key) return
+  _autoPlugged = true
+  const m = model(key)
+  // its range is known: no "press your lowest key" window (set before it plugs in)
+  const remember = (devKey: string) => {
+    if (m.low == null || m.high == null) return
+    const ms = useMidiSettings.getState()
+    useMidiSettings.setState({
+      simRanges: { ...ms.simRanges, [devKey]: { low: m.low, high: m.high } },
+      simRangeAsked: ms.simRangeAsked.includes(devKey) ? ms.simRangeAsked : [...ms.simRangeAsked, devKey],
+      rangePrompt: ms.rangePrompt?.key === devKey ? null : ms.rangePrompt,
+    })
+  }
+  remember(cleanPortName(m.ports[0]))
+  sim.plug(key)
+  // and once more under the name the app gave it, in case that differs
+  let tries = 0
+  const known = () => {
+    const d = useMidiSettings.getState().devices.find(x => x.portIds.some(id => id.startsWith(`sim-${key}-`)))
+    if (d) remember(d.key); else if (++tries < 40) setTimeout(known, 50)
+  }
+  known()
+}
+
 if (simAvailable && typeof navigator !== 'undefined' && navigator.requestMIDIAccess && !(window as any).__orfeoSimMidi) {
   const realRequest = navigator.requestMIDIAccess.bind(navigator)
   ;(navigator as any).requestMIDIAccess = async (opts?: MIDIOptions) => {
@@ -161,6 +212,7 @@ if (simAvailable && typeof navigator !== 'undefined' && navigator.requestMIDIAcc
     try { real = await realRequest(opts) } catch {}
     const a = new SimAccess(real)
     _accesses.add(a)
+    setTimeout(autoPlug, 0)   // after the app has started listening
     return a as unknown as MIDIAccess
   }
   ;(window as any).__orfeoSimMidi = sim

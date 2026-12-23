@@ -7,11 +7,13 @@ import { formatChordSuffix, detectChordStructured, localizeChord } from '../util
 import type { NoteNaming, Accidentals, ChordNamingStyle } from '../types'
 import SpeedControl from './SpeedControl'
 import OrfeoMark from './OrfeoMark'
+import { DragGrip } from './DragGrip'
 import ChevronPlayIcon from './ChevronPlayIcon'
 import { useFocusTrap } from '../hooks/useFocusTrap'
 import { getKeyboardHeaderTop } from '../utils/modalAnchors'
-import { useAnchorBottomOnResize } from '../hooks/useAnchorBottomOnResize'
+import { useKeepBottomOnScreen } from '../hooks/useKeepBottomOnScreen'
 import { useClampPositionOnZoom } from '../hooks/useClampPositionOnZoom'
+import { useExplorerScale, ExplorerResizeCorner } from '../hooks/useExplorerScale'
 import { modalCloseButtonStyle, modalCloseButtonHoverColor, modalCloseButtonIdleColor } from '../utils/modalCloseButtonStyle'
 import Tooltip from './Tooltip'
 import {
@@ -19,16 +21,19 @@ import {
   PROGRESSION_VOICINGS, PROGRESSION_VOICING_LABEL, PROGRESSION_VOICING_HINT,
 } from '../utils/voiceLeading'
 import {
-  EXPLORER_RANGE, explorerLowRoot, SPEED_MS, VOICING_ICON, ALL_PROGRESSIONS,
+  EXPLORER_RANGE, explorerLowRoot, SPEED_MS, VOICING_ICON, ALL_PROGRESSIONS, progressionLabel, rotationLabel,
   resolveProgressionStep, nextInversionSet, prevInversionSet, ringChord, strikeStep, inversionOf,
   explorerKeyColors, captureStruckShape, restoreStruckShape, EXPLORER_SWITCH_STYLE, type ProgSpeed, type StruckShape,
+  explorerPosInWindow, scalesThatFit, playedLabel,
 } from '../utils/explorerShared'
+import { usePlayedNotes } from '../hooks/usePlayedNotes'
 import { ALL_CHORDS } from '../utils/chordVocabulary'
 import ExplorerOctaveControl from './ExplorerOctaveControl'
 import CofTitleMark from './CofTitleMark'
 import StarmapRing, { type LitChord } from './Starmap/StarmapRing'
 import { STAR_MIN_NOTES, STAR_MAX_NOTES, type RingLayout } from '../utils/starmap'
-import { t } from '../utils/i18n'
+import { t, tName } from '../utils/i18n'
+import { n } from '../i18n/mark'
 
 // ── Modal dimensions — explorer area on the left, settings column on the
 // right. The modal opens centred on the window with its bottom edge just
@@ -68,24 +73,26 @@ interface ScaleDef {
 }
 
 const SCALES: ScaleDef[] = [
-  { name: 'Major',            intervals: [0,2,4,5,7,9,11], romans: ['I','ii','iii','IV','V','vi','vii°'] },
-  { name: 'Natural Minor',    intervals: [0,2,3,5,7,8,10], romans: ['i','ii°','III','iv','v','VI','VII'] },
-  { name: 'Harmonic Minor',   intervals: [0,2,3,5,7,8,11], romans: ['i','ii°','III+','iv','V','VI','vii°'] },
-  { name: 'Melodic Minor',    intervals: [0,2,3,5,7,9,11], romans: ['i','ii','III+','IV','V','vi°','vii°'] },
-  { name: 'Major Pentatonic', intervals: [0,2,4,7,9],       romans: ['I','II','III','V','VI'] },
-  { name: 'Minor Pentatonic', intervals: [0,3,5,7,10],      romans: ['i','III','IV','v','VII'] },
-  { name: 'Major Blues',      intervals: [0,2,3,4,7,9],     romans: ['I7','I6','VI7','I7♯9'], blueNote: 3,
+  { name: n('Major'),            intervals: [0,2,4,5,7,9,11], romans: ['I','ii','iii','IV','V','vi','vii°'] },
+  { name: n('Natural Minor'),    intervals: [0,2,3,5,7,8,10], romans: ['i','ii°','III','iv','v','VI','VII'] },
+  { name: n('Harmonic Minor'),   intervals: [0,2,3,5,7,8,11], romans: ['i','ii°','III+','iv','V','VI','vii°'] },
+  { name: n('Melodic Minor'),    intervals: [0,2,3,5,7,9,11], romans: ['i','ii','III+','IV','V','vi°','vii°'] },
+  { name: n('Major Pentatonic'), intervals: [0,2,4,7,9],       romans: ['I','II','III','V','VI'] },
+  { name: n('Minor Pentatonic'), intervals: [0,3,5,7,10],      romans: ['i','III','IV','v','VII'] },
+  { name: n('Major Blues'),      intervals: [0,2,3,4,7,9],     romans: ['I7','I6','VI7','I7♯9'], blueNote: 3,
     chords: [{ offset: 0, type: '7' }, { offset: 0, type: '6' }, { offset: 9, type: '7' }, { offset: 0, type: '7#9' }] },
-  { name: 'Minor Blues',      intervals: [0,3,5,6,7,10],    romans: ['i7','I7','IV7','V7'], blueNote: 6,
+  { name: n('Minor Blues'),      intervals: [0,3,5,6,7,10],    romans: ['i7','I7','IV7','V7'], blueNote: 6,
     chords: [{ offset: 0, type: 'm7' }, { offset: 0, type: '7' }, { offset: 5, type: '7' }, { offset: 7, type: '7' }] },
-  { name: 'Dorian',           intervals: [0,2,3,5,7,9,10], romans: ['i','ii','III','IV','v','vi°','VII'] },
-  { name: 'Phrygian',         intervals: [0,1,3,5,7,8,10], romans: ['i','II','III','iv','v°','VI','VII'] },
-  { name: 'Lydian',           intervals: [0,2,4,6,7,9,11], romans: ['I','II','iii','#iv°','V','vi','vii'] },
-  { name: 'Mixolydian',       intervals: [0,2,4,5,7,9,10], romans: ['I','ii','iii°','IV','v','vi','VII'] },
+  { name: n('Dorian'),           intervals: [0,2,3,5,7,9,10], romans: ['i','ii','III','IV','v','vi°','VII'] },
+  { name: n('Phrygian'),         intervals: [0,1,3,5,7,8,10], romans: ['i','II','III','iv','v°','VI','VII'] },
+  { name: n('Lydian'),           intervals: [0,2,4,6,7,9,11], romans: ['I','II','iii','#iv°','V','vi','vii'] },
+  { name: n('Mixolydian'),       intervals: [0,2,4,5,7,9,10], romans: ['I','ii','iii°','IV','v','vi','VII'] },
 ]
 
 // ── Minor scale names — used to append 'm' to the Key display ───────────────
 const MINOR_SCALES = new Set(['Natural Minor', 'Harmonic Minor', 'Melodic Minor', 'Minor Pentatonic', 'Minor Blues', 'Phrygian'])
+// ── The scales as the shared "which scales do these notes fit" reads them ──
+const SCALE_FITS = SCALES.map(sc => ({ intervals: sc.intervals, minor: MINOR_SCALES.has(sc.name) }))
 
 // ── Circle of Fifths position tables ────────────────────────────────────────
 // 12 positions clockwise from top (C)
@@ -357,16 +364,20 @@ export default function ScaleExplorer() {
   const starmapEnabled = useStore(s => s.starmapEnabled)
   const midiHeldKeys = useStore(s => s.midiHeldKeys)
 
-  // ── Window drag position — centred on the window, bottom edge just above
-  // the keyboard's chord display row; recomputed each time the modal opens. ─
+  // ── Window position — where you last dragged it, else centred on the window
+  // with its bottom edge just above the keyboard's chord display row. Read each
+  // time the modal opens; content changing size only moves the bottom edge. ───
   const [pos, setPos] = useState(() => defaultPos(MODAL_HEIGHT))
   const panelRef = useRef<HTMLDivElement>(null)
   // ── Set on open; the first render after the open state has settled
   // measures the real height and anchors the bottom edge from it. ─────────
   const needsAnchorRef = useRef(false)
-  useAnchorBottomOnResize(panelRef, setPos, scaleExplorerOpen && !scaleExplorerMinimized, MIN_TOP)
+  useKeepBottomOnScreen(panelRef, setPos, scaleExplorerOpen && !scaleExplorerMinimized, MIN_TOP)
   useFocusTrap(panelRef, scaleExplorerOpen && !scaleExplorerMinimized)
   useClampPositionOnZoom(pos, setPos, panelRef)
+  // ── Size: shrinks (to 85 % at most) to clear the chord display; the corner
+  // sets it by hand (hooks/useExplorerScale.tsx, shared with the Chord Explorer)
+  const size = useExplorerScale('scale', panelRef, scaleExplorerOpen && !scaleExplorerMinimized, MIN_TOP)
 
   // ── CoF + scale selection state ───────────────────────────────────────────
   const [cofPos, setCofPos] = useState<number | null>(null)
@@ -449,6 +460,26 @@ export default function ScaleExplorer() {
     return () => clearTimeout(id)
   }, [midiHeldKeys, showStarmap, displayNaming, accidentals, chordNamingStyle])
 
+  // ── Your keyboard: hold three or more notes and the info row names the chord
+  // and lists the scales it fits, most likely first; click one to choose that
+  // key (shared rule with the Chord Explorer, utils/explorerShared.ts). Stays
+  // until you play something else or play a tile. Not while the Explorer plays. ──
+  const played = usePlayedNotes(scaleExplorerOpen && !scaleExplorerMinimized && !progPlaying && !chordSeqPlaying)
+  const [playedShown, setPlayedShown] = useState<typeof played>(null)
+  useEffect(() => {
+    setPlayedShown(played)
+    if (!played) return
+    // the name above the keyboard already carries the bass note ("C/E"): the lit
+    // keys there are the scale's, so they can't tell the inversion themselves
+    const name = playedLabel(played, displayNaming, accidentals, chordNamingStyle).chord
+    if (name) setExplorerChordDisplay({ name, invCount: 0, noteCount: played.pcs.length })
+  }, [played]) // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { if (infoRowChord) setPlayedShown(null) }, [infoRowChord])
+  const playedFits = useMemo(
+    () => (playedShown ? scalesThatFit(playedShown.pcs, playedShown.chord?.rootPitchClass ?? null, SCALE_FITS) : []),
+    [playedShown],
+  )
+
   // ── Derived root pitch class from CoF selection ───────────────────────────
   const selectedRoot = useMemo(() => {
     if (cofPos === null || cofRing === null) return null
@@ -519,6 +550,16 @@ export default function ScaleExplorer() {
     playTriggerRef.current += 1; setPlayTrigger(playTriggerRef.current)
   }, [selectedScaleIdx, clearExplorerChordDisplay])
 
+  // ── A scale chosen from what you played: its key on the circle, that scale,
+  // played once, like picking a wedge ──────────────────────────────────────
+  const chooseFit = useCallback((rootPc: number, idx: number) => {
+    const ring: 'major' | 'minor' = MINOR_SCALES.has(SCALES[idx].name) ? 'minor' : 'major'
+    const table = ring === 'major' ? COF_MAJOR_PC : COF_MINOR_PC
+    setCofRing(ring); setCofPos(table.indexOf(rootPc)); setSelectedScaleIdx(idx)
+    setSelectedDegree(null); setOctaveTileSelected(false)
+    playTriggerRef.current += 1; setPlayTrigger(playTriggerRef.current)
+  }, [])
+
   // ── Stop progression and clear its timer ─────────────────────────────────
   const stopProgression = useCallback(() => {
     progRunningRef.current = false
@@ -527,10 +568,12 @@ export default function ScaleExplorer() {
     setProgStep(0)
   }, [])
 
-  // ── Cancel all scheduled scale-play note timers ───────────────────────────
+  // ── Cancel all scheduled scale-play note timers (any chord that sounds calls
+  // this too, so a chord never plays over the rest of the scale) ───────────────────
   const clearScalePlayTimers = useCallback(() => {
     scalePlayTimersRef.current.forEach(t => clearTimeout(t))
     scalePlayTimersRef.current = []
+    setScalePlayIndex(-1)
   }, [])
 
   // ── Cancel the chords-in-scale auto-sequence ───────────────────────────────
@@ -544,8 +587,8 @@ export default function ScaleExplorer() {
   // ── On open: pause playback, reset all transient state ────────────────────
   useEffect(() => {
     if (scaleExplorerOpen) {
-      // ── Recompute anchor position every time the modal opens ────────────
-      setPos(defaultPos(MODAL_HEIGHT))
+      const kept = useStore.getState().explorerPositions.scale
+      setPos(kept ? explorerPosInWindow(kept, MODAL_WIDTH, MODAL_HEIGHT, MIN_TOP) : defaultPos(MODAL_HEIGHT))
       needsAnchorRef.current = true
       // unless switched off: Settings › Playback › Explorers pause playback
       if (useStore.getState().playbackState === 'playing' && useStore.getState().explorerPausesPlayback) {
@@ -574,15 +617,17 @@ export default function ScaleExplorer() {
     }
   }, [scaleExplorerOpen, stopProgression, clearScalePlayTimers, stopChordSequence, clearExplorerKeys, clearExplorerChordDisplay])
 
-  // ── Once the opening key (C major) is in and the tiles have rendered, put
-  // the bottom edge just above the chord display row using the real height.
-  // Later height changes are handled by useAnchorBottomOnResize. ──────────
+  // ── Once the opening key (C major) is in and the tiles have rendered: fit
+  // the size to the room above the chord display using the real height, and
+  // (first opening only: after that it opens where you left it) put the
+  // bottom edge just above the chord display row. ───────────────────────────
   useLayoutEffect(() => {
     if (!needsAnchorRef.current || !scaleExplorerOpen || selectedRoot === null) return
     const el = panelRef.current
     if (!el) return
     needsAnchorRef.current = false
-    setPos(defaultPos(el.offsetHeight))
+    const { height } = size.fit()
+    if (!useStore.getState().explorerPositions.scale) setPos(defaultPos(height))
   })
 
   // ── Light keys on the keyboard, remembering which root is accented — the
@@ -664,6 +709,7 @@ export default function ScaleExplorer() {
     const isOctave = idx === diatonicChords.length
     const chord = diatonicChords[isOctave ? 0 : idx]
     if (!voicing || !chord) return
+    clearScalePlayTimers()
     const notes = [...voicing].sort((a, b) => a - b)
     setSelectedDegree(isOctave ? null : idx)
     setOctaveTileSelected(isOctave)
@@ -767,6 +813,7 @@ export default function ScaleExplorer() {
     const voicingMode = useStore.getState().progressionVoicing
     const notes = nextVoicing(prevMidi, resolved.rootPc, semis, voicingMode, EXPLORER_RANGE, lowRootRef.current)
 
+    clearScalePlayTimers()
     lightKeys(notes, resolved.rootPc)
     const stepName = getNoteName(resolved.rootPc, displayNaming, accidentals) + formatChordSuffix(resolved.info.suffix, chordNamingStyle)
     setLitChord({ pcs: notes.map(m => m % 12), rootPc: resolved.rootPc, name: stepName })
@@ -867,9 +914,10 @@ export default function ScaleExplorer() {
   const onDragStart = useCallback((e: React.MouseEvent) => {
     e.preventDefault()
     dragRef.current = { ox: pos.x, oy: pos.y, mx: e.clientX, my: e.clientY }
+    let moved: { x: number; y: number } | null = null
     const onMove = (ev: MouseEvent) => {
       if (!dragRef.current) return
-      setPos({
+      setPos(moved = {
         x: Math.max(0, dragRef.current.ox + ev.clientX - dragRef.current.mx),
         // MIN_TOP, not 0 — same titleBarOverlay clearance as the initial
         // position; dragging the header up to y=0 put it under Windows' native
@@ -879,6 +927,7 @@ export default function ScaleExplorer() {
     }
     const onUp = () => {
       dragRef.current = null
+      if (moved) useStore.getState().setExplorerPosition('scale', moved)
       window.removeEventListener('mousemove', onMove)
       window.removeEventListener('mouseup', onUp)
     }
@@ -921,7 +970,7 @@ export default function ScaleExplorer() {
       const pc = (selectedRoot + iv) % 12
       return getNoteName(60 + pc, displayNaming, accidentals)
     })
-    return { rootName, scaleName: scale.name, noteNames }
+    return { rootName, scaleName: tName(scale.name), noteNames }
   }, [selectedRoot, scale, displayNaming, accidentals])
 
   // ── Key quality suffix — 'm' for minor-family scales, '' for major-family ───
@@ -941,23 +990,32 @@ export default function ScaleExplorer() {
     // ── Modal container — app-no-drag: wherever the modal sits over the top
     // bar (Windows treats that strip as the window's own title bar), clicks
     // on it must reach the modal, not grab and un-maximize the app window. ─
+    // The outer box is placed on screen; the inner one is drawn at the
+    // designed size and zoomed down as one piece (85–100 %), the corner on top.
     <div
       ref={panelRef}
       role="dialog"
       aria-modal="true"
-      aria-label="Scales Explorer"
-      className="orfeo-modal-glow app-no-drag"
+      aria-label={t`Scales Explorer`}
+      className="app-no-drag"
       style={{
         position: 'fixed',
         left: pos.x,
         top: pos.y,
+        zIndex: 200,
+        display: scaleExplorerMinimized ? 'none' : 'block',
+      }}
+    >
+    <div
+      className="orfeo-modal-glow"
+      style={{
+        zoom: size.scale,
         width: MODAL_WIDTH,
-        maxHeight: '96vh',
+        maxHeight: size.maxHeight(0.96),
         background: 'var(--bg-modal)',
         border: '1px solid var(--state-hover-bg)',
         borderRadius: 10,
-        zIndex: 200,
-        display: scaleExplorerMinimized ? 'none' : 'flex',
+        display: 'flex',
         flexDirection: 'column',
         overflow: 'hidden',
         fontFamily: 'var(--font-ui)',
@@ -972,9 +1030,10 @@ export default function ScaleExplorer() {
         cursor: 'grab', userSelect: 'none',
       }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
+          <DragGrip />
           <OrfeoMark height={22} />
           <span style={{ fontFamily: 'var(--font-ui)', fontSize: 14, fontWeight: 700, color: 'var(--text-amber)', letterSpacing: '0.14em', textTransform: 'uppercase' }}>
-            Scales Explorer
+            {t`Scales Explorer`}
           </span>
         </div>
         <button
@@ -1006,10 +1065,10 @@ export default function ScaleExplorer() {
             } as CSSProperties}>
               {showStarmap
                 ? t`Click a note on the ring to explore its scale and chords: every chord you play lights up as a star. Select a progression and click play to watch the stars move.`
-                : 'Click a key on the circle to explore its scale and diatonic chords. Select a progression and click play to hear the chords in the scale. Try chord inversions and variations!'}
+                : t`Click a key on the circle to explore its scale and diatonic chords. Select a progression and click play to hear the chords in the scale. Try chord inversions and variations!`}
             </div>
             <div style={{ display: 'flex', flexDirection: 'column', gap: 1, width: 116 }}>
-              <span style={{ ...ROW_LABEL, fontSize: 12, marginBottom: 3, color: 'var(--text-amber)' }}>Scale</span>
+              <span style={{ ...ROW_LABEL, fontSize: 12, marginBottom: 3, color: 'var(--text-amber)' }}>{t`Scale`}</span>
               {SCALES.map((s, i) => {
                 const sel = selectedScaleIdx === i
                 return (
@@ -1023,7 +1082,7 @@ export default function ScaleExplorer() {
                     }}
                     onMouseEnter={e => { if (!sel) e.currentTarget.style.color = 'var(--text-list-hover)' }}
                     onMouseLeave={e => { if (!sel) e.currentTarget.style.color = 'var(--text-muted)' }}
-                  >{s.name}</button>
+                  >{tName(s.name)}</button>
                 )
               })}
             </div>
@@ -1174,8 +1233,8 @@ export default function ScaleExplorer() {
         <div style={{ marginTop: 'auto', paddingTop: 32, display: 'grid', gridTemplateColumns: '250px minmax(0,1fr)' }}>
         <div style={{ gridColumn: 2, display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 3 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <span style={{ ...ROW_LABEL, fontSize: 13 }}>Chords in the Scale</span>
-            <Tooltip title="Play Chords" description={chordSeqPlaying ? 'Stop playback.' : 'Play all chords in the scale one after another.'}>
+            <span style={{ ...ROW_LABEL, fontSize: 13 }}>{t`Chords in the Scale`}</span>
+            <Tooltip title={t`Play Chords`} description={chordSeqPlaying ? t`Stop playback.` : t`Play all chords in the scale one after another.`}>
               <button
                 onClick={playChordsInSequence}
                 disabled={selectedRoot === null}
@@ -1204,7 +1263,7 @@ export default function ScaleExplorer() {
       <div style={{ flexShrink: 0, padding: 'var(--space-1) var(--space-3)', minHeight: 'var(--row-height)' }}>
         {selectedRoot === null ? (
           <div style={{ minHeight: 32, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-            <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>Select a key from the circle above to see diatonic chords</span>
+            <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>{t`Select a key from the circle above to see diatonic chords`}</span>
           </div>
         ) : (
           <div style={{ display: 'flex', gap: 'var(--space-1)' }}>
@@ -1256,7 +1315,47 @@ export default function ScaleExplorer() {
         borderTop: '1px solid var(--border)', background: 'var(--bg-modal-header)',
         position: 'relative',
       }}>
-        {selectedRoot === null ? (
+        {playedShown ? (
+          // What you played on your keyboard: its chord, then the scales it fits
+          <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--space-2)', minWidth: 0, width: '100%' }}>
+            <span style={{ fontFamily: 'var(--font-ui)', fontSize: 11, fontWeight: 700, color: 'var(--text-dimmest)', letterSpacing: '0.10em', textTransform: 'uppercase', userSelect: 'none', flexShrink: 0 }}>
+              {t`You played`}
+            </span>
+            {/* the chord as voiced, its inversion, and the held notes low to high in
+                brackets; notes that make no chord show just the notes */}
+            {(() => {
+              const lbl = playedLabel(playedShown, displayNaming, accidentals, chordNamingStyle)
+              return (
+                <span style={{ display: 'flex', alignItems: 'baseline', gap: 6, whiteSpace: 'nowrap', flexShrink: 0, userSelect: 'none' }}>
+                  <span style={{ fontFamily: 'var(--font-ui)', fontSize: 14, fontWeight: 700, color: 'var(--text-amber)' }}>{lbl.chord ?? lbl.notes}</span>
+                  {lbl.inversion && <span style={{ fontFamily: 'var(--font-ui)', fontSize: 11, color: 'var(--accent-amber-bold)' }}>{lbl.inversion}</span>}
+                  {lbl.chord && <span style={{ fontFamily: 'var(--font-mono)', fontSize: 11, color: 'var(--text-muted)' }}>({lbl.notes})</span>}
+                </span>
+              )
+            })()}
+            <span style={{ fontFamily: 'var(--font-ui)', fontSize: 11, fontWeight: 700, color: 'var(--text-dimmest)', letterSpacing: '0.10em', textTransform: 'uppercase', userSelect: 'none', flexShrink: 0, marginLeft: 'var(--space-2)' }}>
+              {playedFits.length ? t`Fits` : t`Fits none of these scales`}
+            </span>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 4, minWidth: 0, overflow: 'hidden' }}>
+              {playedFits.map(f => {
+                const on = selectedRoot === f.rootPc && selectedScaleIdx === f.scaleIdx
+                return (
+                  <button key={`${f.rootPc}-${f.scaleIdx}`} onClick={() => chooseFit(f.rootPc, f.scaleIdx)}
+                    title={t`Choose this scale`}
+                    style={{
+                      flexShrink: 0, padding: '3px 8px', borderRadius: 4, cursor: 'pointer', whiteSpace: 'nowrap',
+                      fontFamily: 'var(--font-ui)', fontSize: 12, fontWeight: on ? 700 : 500,
+                      border: `1px solid ${on ? 'var(--accent-amber-strong)' : 'var(--border2)'}`,
+                      background: on ? 'var(--accent-amber-medium)' : 'transparent',
+                      color: on ? 'var(--text-amber)' : 'var(--text-default)',
+                    }}>
+                    {getNoteName(60 + f.rootPc, displayNaming, accidentals)} {SCALES[f.scaleIdx].name}
+                  </button>
+                )
+              })}
+            </div>
+          </div>
+        ) : selectedRoot === null ? (
           <span style={{ fontSize: 10, color: 'var(--state-disabled)', fontFamily: 'var(--font-ui)', margin: '0 auto' }}>—</span>
         ) : (
           <>
@@ -1267,7 +1366,7 @@ export default function ScaleExplorer() {
             {infoRowChord ? (
               <div style={{ display: 'flex', flexDirection: 'row', alignItems: 'baseline', gap: 'var(--space-1)', minWidth: 60, flexWrap: 'wrap' }}>
                 <span style={{ fontFamily: 'var(--font-ui)', fontSize: 11, fontWeight: 700, color: 'var(--text-dimmest)', letterSpacing: '0.10em', textTransform: 'uppercase', userSelect: 'none', flexShrink: 0 }}>
-                  Chord Quality
+                  {t`Chord Quality`}
                 </span>
                 {infoRowChord.labels.map((label, i) => (
                   <span key={i} style={{
@@ -1294,7 +1393,7 @@ export default function ScaleExplorer() {
                 slot (worst case: 3 chars, e.g. "C#m") so it never shifts. ──── */}
             <div style={{ display: 'flex', flexDirection: 'row', alignItems: 'center', justifyContent: 'flex-end', gap: 'var(--space-1)', minWidth: 60 }}>
               <span style={{ fontFamily: 'var(--font-ui)', fontSize: 11, fontWeight: 700, color: 'var(--text-dimmest)', letterSpacing: '0.10em', textTransform: 'uppercase', userSelect: 'none' }}>
-                Key Of
+                {t`Key Of`}
               </span>
               <span style={{ fontFamily: 'var(--font-ui)', fontSize: 15, fontWeight: 700, color: 'var(--text-amber)', userSelect: 'none', lineHeight: 1, minWidth: '3ch', display: 'inline-block' }}>
                 {infoText ? `${infoText.rootName}${keyQuality}` : ''}
@@ -1325,7 +1424,7 @@ export default function ScaleExplorer() {
               const sel = selectedProg === i
               const isRot = !!p.isRotation
               const baseColor = sel ? 'var(--text-amber)' : (isRot ? 'var(--text-dim-control)' : 'var(--text-muted)')
-              const rotLabel = isRot ? p.name.replace(p.baseName! + ' ', '') : ''
+              const rotLabel = isRot ? rotationLabel(p) : ''
               return (
                 <button key={p.name}
                   onClick={() => pickProgression(i)}
@@ -1345,7 +1444,7 @@ export default function ScaleExplorer() {
                   onMouseEnter={e => { if (!sel) e.currentTarget.style.color = 'var(--text-amber)' }}
                   onMouseLeave={e => { if (!sel) e.currentTarget.style.color = baseColor }}
                 >
-                  <span style={{ flexShrink: 0, whiteSpace: 'nowrap' }}>{isRot ? `↳ ${rotLabel}` : p.name}</span>
+                  <span style={{ flexShrink: 0, whiteSpace: 'nowrap' }}>{isRot ? `↳ ${rotLabel}` : progressionLabel(p)}</span>
                   <span style={{
                     flex: 1, minWidth: 0, textAlign: 'right',
                     fontFamily: 'var(--font-mono)', fontSize: 9, opacity: isRot ? 0.45 : 0.65,
@@ -1388,7 +1487,7 @@ export default function ScaleExplorer() {
                   }}
                 >
                   {progPlaying ? <Square size={12} /> : <ChevronPlayIcon size={12} />}
-                  {progPlaying ? 'STOP' : 'PLAY'}
+                  {progPlaying ? t`STOP` : t`PLAY`}
                 </button>
               )
             })()}
@@ -1397,7 +1496,7 @@ export default function ScaleExplorer() {
 
         <SettingRow title={t`Inversions`} desc={t`Step through inversions`}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
-            <Tooltip oneLine title="Previous inversion">
+            <Tooltip oneLine title={t`Previous inversion`}>
               <button onMouseDown={() => stepInversion('prev')} disabled={!hasTileSelected}
                 style={{ background: 'none', border: 'none', color: hasTileSelected ? 'var(--text-amber)' : 'var(--state-disabled)', cursor: hasTileSelected ? 'pointer' : 'default', padding: '0 2px', display: 'flex', alignItems: 'center' }}
                 onMouseEnter={e => { if (hasTileSelected) e.currentTarget.style.color = 'var(--accent-amber-hover)' }}
@@ -1407,7 +1506,7 @@ export default function ScaleExplorer() {
             <span style={{ fontFamily: 'var(--font-ui)', fontSize: 10, fontWeight: 600, color: 'var(--text-inactive)', letterSpacing: '0.12em', textTransform: 'uppercase', userSelect: 'none' }}>
               {t`Play`}
             </span>
-            <Tooltip oneLine title="Next inversion">
+            <Tooltip oneLine title={t`Next inversion`}>
               <button onMouseDown={() => stepInversion('next')} disabled={!hasTileSelected}
                 style={{ background: 'none', border: 'none', color: hasTileSelected ? 'var(--text-amber)' : 'var(--state-disabled)', cursor: hasTileSelected ? 'pointer' : 'default', padding: '0 2px', display: 'flex', alignItems: 'center' }}
                 onMouseEnter={e => { if (hasTileSelected) e.currentTarget.style.color = 'var(--accent-amber-hover)' }}
@@ -1554,17 +1653,23 @@ export default function ScaleExplorer() {
 
         {/* Switch to Chord Explorer */}
         <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
-          <Tooltip oneLine title="Switch to Chords Explorer">
+          <Tooltip oneLine title={t`Switch to Chords Explorer`}>
             <button
               onClick={() => { setScaleExplorerOpen(false); setChordExplorerOpen(true) }}
               style={EXPLORER_SWITCH_STYLE}
               onMouseEnter={e => { e.currentTarget.style.color = 'var(--text-amber)' }}
               onMouseLeave={e => { e.currentTarget.style.color = 'var(--text-inactive)' }}
-            >Chords Explorer <ArrowUpRight size={11} /></button>
+            >{t`Chords Explorer`} <ArrowUpRight size={11} /></button>
           </Tooltip>
         </div>
       </div>
       </div>
+    </div>
+    <ExplorerResizeCorner onMouseDown={size.startResize} onDoubleClick={() => {
+      // never moved by hand: back above the chord display too, as it opens
+      const { height } = size.resetScale()
+      if (!useStore.getState().explorerPositions.scale) setPos(defaultPos(height))
+    }} />
     </div>
   )
 }
